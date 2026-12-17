@@ -30,6 +30,9 @@ const ProjectHistoryEngine = (() => {
 
   function addProjectSnapshot(history, state, options = {}) {
     const createdAt = options.createdAt || new Date().toISOString();
+    // The top-level history is already retained and bounded. Embedding all of
+    // it in each new recovery point made every edit double the next backup.
+    const { projectHistory: _previousHistory, ...snapshotState } = state || {};
     const snapshot = {
       snapshot_id: options.snapshotId || makeSnapshotId(createdAt),
       schema_version: PROJECT_HISTORY_SCHEMA_VERSION,
@@ -41,7 +44,7 @@ const ProjectHistoryEngine = (() => {
       record_count: getRecordCount(state),
       rule_hash: String(options.ruleHash || ''),
       counts_summary: getCountsSummary(state),
-      state: clonePlain(state, {}),
+      state: clonePlain(snapshotState, {}),
     };
     const limit = Number.isFinite(options.limit) ? options.limit : DEFAULT_HISTORY_LIMIT;
     return [snapshot, ...(Array.isArray(history) ? history : [])].slice(0, Math.max(1, limit));

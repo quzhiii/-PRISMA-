@@ -47,6 +47,7 @@ const publicCopyFiles = [
   'README_EN.md',
   'literature-screening-v2.2/app.js',
   'literature-screening-v2.2/audit-engine.js',
+     'literature-screening-v2.2/bibliography-codec.js',
   'docs/demo/README.md',
   'docs/benchmarks/README.md',
   'docs/benchmarks/dedup/2026-03-27-initial-synthetic-readout.md',

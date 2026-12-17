@@ -203,7 +203,8 @@ test('benchmark: audit replay - PRISMA counts from events and decisions are cons
   assert.equal(counts.fullTextAssessed, 3, 'FT assessed');
   assert.equal(counts.fullTextIncluded, 2, 'FT included');
   assert.equal(counts.fullTextExcluded, 1, 'FT excluded');
-  assert.equal(counts.studiesIncluded, 2, 'final included');
+  assert.equal(counts.reportsIncluded, 2, 'final included reports');
+  assert.equal(counts.studiesIncluded, null, 'study mapping is unconfirmed');
 });
 
 test('benchmark: audit replay - empty input yields zero counts', () => {

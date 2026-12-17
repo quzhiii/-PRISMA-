@@ -39,9 +39,11 @@
   }
 
   function stableStringify(value) {
+    if (value === undefined) return 'null';
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
     return `{${Object.keys(value)
+      .filter(key => value[key] !== undefined)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
       .join(',')}}`;
@@ -133,7 +135,7 @@
     const source = record && typeof record === 'object' ? record : {};
     return {
       index,
-      id: normalizeString(source.id || source.record_id || source.recordId || source.doi || source.DOI || source.title || source.TI || source.T1, `record-${index + 1}`),
+      id: normalizeString(source.record_id || source.recordId || source.id || source._engine_record_id || source.doi || source.DOI || source.DO || source.title || source.TI || source.T1, `record-${index + 1}`),
       title: normalizeString(source.title || source.TI || source.T1, ''),
       doi: normalizeString(source.doi || source.DOI || source.DO, ''),
       year: normalizeString(source.year || source.PY || source.Y1, ''),
@@ -163,6 +165,42 @@
     return `rbp:${fingerprintHash(stableStringify(fingerprintBase))}`;
   }
 
+  function reviewRecords(state) {
+    const results = state.screeningResults || {};
+    if (Array.isArray(results.fulltextRecords)) return results.fulltextRecords;
+    return (Array.isArray(results.included) ? results.included : []).concat(
+      (Array.isArray(results.excluded) ? results.excluded : []).filter(record =>
+        ['fulltext', 'not_retrieved'].includes(record?._exclude_stage))
+    );
+  }
+
+  function pickFields(source, fields) {
+    return Object.fromEntries(fields.filter(key => source && Object.hasOwn(source, key))
+      .map(key => [key, clonePlain(source[key], null)]));
+  }
+
+  function getHandoffState(state, fulltextOnly) {
+    const projectManifest = pickFields(state.projectManifest, [
+      'projectId', 'project_id', 'version', 'app_version', 'appVersion', 'createdAt', 'created_at',
+    ]);
+    const columns = ['record_id', 'recordId', 'id', '_engine_record_id', 'title', 'abstract', 'year', 'journal',
+      'authors', 'author', 'doi', 'DOI', 'pmid', 'PMID', 'keywords', 'url', 'fulltextUrl', 'fulltext_url', 'link',
+      'TI', 'T1', 'AB', 'PY', 'Y1', 'JO', 'T2', 'AU', 'DO', 'KW', 'dc:title', 'dcterms:title',
+      'dcterms:abstract', 'dc:date', 'dcterms:issued', 'dc:creator', 'dcterms:creator', 'dc:identifier',
+      'Abstract Note', 'Publication Year', 'Publication Title', 'Author', ...Object.values(state.columnMapping || {})];
+    const records = reviewRecords(state).map(record => pickFields(record, columns));
+    // New UI exchanges only assigned bibliographic rows. No live screening/quality caches or history.
+    return {
+      ...state,
+      projectManifest,
+      ...(fulltextOnly ? { reviewScope: 'full_text', uploadedData: records, uploadedFiles: [] } : {}),
+      screeningResults: {
+        fulltextRecords: records, included: records, excluded: [],
+        counts: { fulltext: records.length, included: 0, excluded_ft: 0 },
+      },
+    };
+  }
+
   function getBaseStatePayload(projectState) {
     const state = projectState || {};
     const projectId = getProjectId(state);
@@ -180,7 +218,8 @@
       formatSource: normalizeString(state.formatSource, ''),
       filterRules: clonePlain(state.filterRules || null, null),
       exclusionReasons: clonePlain(Array.isArray(state.exclusionReasons) ? state.exclusionReasons : [], []),
-      currentStep: Number.isInteger(state.currentStep) ? state.currentStep : 1,
+      currentStep: 4,
+      ...(state.reviewScope ? { reviewScope: state.reviewScope } : {}),
     };
   }
 
@@ -253,6 +292,7 @@
   function getAppliedBundleIds(projectState, options = {}) {
     const ids = new Set(Array.isArray(options.appliedBundleIds) ? options.appliedBundleIds.map((id) => normalizeString(id, '')) : []);
     const state = projectState || {};
+    normalizeAppliedBundleIds(state.appliedReviewerBundleIds).forEach(id => ids.add(id));
     (Array.isArray(state.auditEvents) ? state.auditEvents : []).forEach((event) => {
       if (event?.eventType !== 'reviewer_decision_bundle_imported') return;
       const bundleId = normalizeString(event.after?.bundleId || event.metadata?.bundleId, '');
@@ -287,6 +327,15 @@
       errors.push({ code: 'unsupported_integrity_algorithm', message: 'Reviewer Bundle integrity algorithm is not supported.' });
     }
 
+    const hashKeys = ['recordsHash', 'sourceManifestHash', 'decisionsHash'];
+    if (!value.contractVersion || !value.bundleId || !value.baseFingerprint || !Number.isSafeInteger(value.recordCount)
+      || value.integrity?.algorithm !== INTEGRITY_ALGORITHM || hashKeys.some(key =>
+        !/^sha256:[0-9a-f]{64}$/.test(value[key] || '') || value.integrity?.[key] !== value[key])) {
+      errors.push({ code: 'incomplete_bundle_integrity', message: 'Missing or inconsistent checksums. Re-export this handoff from the source project.' });
+    }
+    if (value.reviewScope !== undefined && value.reviewScope !== 'full_text') {
+      errors.push({ code: 'invalid_review_scope', message: 'Only full-text handoffs are supported.' });
+    }
     const projectId = getBundleProjectId(value);
     if (!projectId) errors.push({ code: 'missing_project_id', message: 'Reviewer Bundle project ID is missing.' });
     if (value.project?.projectId && normalizeString(value.project.projectId, '') !== projectId) {
@@ -297,6 +346,9 @@
     }
 
     const reviewerId = getBundleReviewerId(value);
+    if (reviewerId && !['reviewer_A', 'reviewer_B'].includes(reviewerId)) {
+      errors.push({ code: 'reviewer_identity_mismatch', message: 'Choose reviewer A or B for this handoff.' });
+    }
     if (value.bundleType === 'reviewer_decision_bundle' && !reviewerId) {
       errors.push({ code: 'missing_reviewer_id', message: 'Reviewer Decision Bundle reviewer ID is missing.' });
     }
@@ -307,7 +359,17 @@
     const uploadedData = Array.isArray(value.uploadedData) ? value.uploadedData : [];
     const uploadedFiles = Array.isArray(value.uploadedFiles) ? value.uploadedFiles : [];
     if (value.bundleType === 'collaboration_seed') {
-      if (value.screeningDecisions !== undefined || value.qualityReviewerAssessments !== undefined) {
+      const clean = getHandoffState(value, value.reviewScope === 'full_text');
+      if (!uploadedData.length || !Array.isArray(value.screeningResults?.fulltextRecords)
+        || !value.screeningResults.fulltextRecords.length || uploadedData.some(row => !row || typeof row !== 'object' || Array.isArray(row))
+        || stableStringify(clean.screeningResults) !== stableStringify(value.screeningResults)
+        || stableStringify(clean.projectManifest) !== stableStringify(value.projectManifest)
+        || (value.reviewScope === 'full_text' && stableStringify(clean.uploadedData) !== stableStringify(uploadedData))
+        || value.decisionsHash !== buildDecisionsHash([], {}) || value.baseFingerprint !== buildProjectBaseFingerprint(value)) {
+        errors.push({ code: 'invalid_seed_assignment', message: 'Seed is incomplete or contains review data. Ask the owner to re-export this assignment.' });
+      }
+      if (['screeningDecisions', 'qualityReviewerAssessments', 'auditEvents', 'qualityAssessments', 'projectHistory',
+        'dualReviewResults', 'dualReviewConflictState', 'reviewDecisions', 'aiSuggestionEvents'].some(key => value[key] !== undefined)) {
         errors.push({ code: 'seed_contains_reviewer_decisions', message: 'Collaboration Seed must not contain reviewer decisions.' });
       }
       if (value.recordCount !== undefined && value.recordCount !== uploadedData.length) {
@@ -327,8 +389,28 @@
       if (!Array.isArray(value.screeningDecisions)) {
         errors.push({ code: 'invalid_screening_decisions', message: 'Reviewer decisions must be an array.' });
       }
+      const seen = new Set();
       screeningDecisions.forEach((decision) => {
-        if (getDecisionReviewerId(decision) !== reviewerId) {
+        const id = getDecisionRecordId(decision);
+        const meta = decision?.metadata || {};
+        if (!id || !normalizeString(decision?.decisionId || decision?.decision_id, '')
+          || !Number.isFinite(Date.parse(getDecisionUpdatedAt(decision)))
+          || !['include', 'exclude', 'uncertain', 'pending', 'not_retrieved'].includes(decision?.decision)
+          || (meta.revision !== undefined && (!Number.isSafeInteger(meta.revision) || meta.revision < 1))
+          || seen.has(id)) {
+          errors.push({ code: 'invalid_decision', message: 'Decisions must be unique, dated, identified full-text entries.' });
+        }
+        seen.add(id);
+        const decisionProject = decision?.projectId || decision?.project_id;
+        if (decisionProject && decisionProject !== projectId) {
+          errors.push({ code: 'project_identity_mismatch', message: 'A decision is from another project.' });
+        }
+        if (getDecisionReviewerId(decision) !== reviewerId
+          || (decision?.source && decision.source !== 'human')
+          || meta.resolverAction || meta.resolver_action || meta.finalDecision || meta.final_decision
+          || meta.resolutionSource || meta.resolution_source
+          || [decision?.reviewerSlot, decision?.reviewer_slot, meta.reviewerSlot, meta.reviewer_slot]
+            .some(slot => slot && slot !== reviewerId.slice(-1))) {
           errors.push({ code: 'reviewer_scope_mismatch', message: 'Decision Bundle contains a decision from another reviewer.' });
         }
         if (getDecisionStage(decision) !== 'full_text') {
@@ -339,7 +421,13 @@
         errors.push({ code: 'invalid_quality_assessments', message: 'Quality reviewer assessments must be an object keyed by record ID.' });
       }
       Object.entries(qualityReviewerAssessments).forEach(([recordId, reviewers]) => {
-        if (!reviewers || typeof reviewers !== 'object' || Array.isArray(reviewers) || Object.keys(reviewers).some((id) => id !== reviewerId)) {
+        const row = reviewers?.[reviewerId];
+        if (!reviewers || typeof reviewers !== 'object' || Array.isArray(reviewers)
+          || Object.keys(reviewers).some((id) => id !== reviewerId) || !row
+          || (getDecisionReviewerId(row) && getDecisionReviewerId(row) !== reviewerId)
+          || (getDecisionRecordId(row) && getDecisionRecordId(row) !== recordId)
+          || ((row.projectId || row.project_id) && (row.projectId || row.project_id) !== projectId)
+          || row.metadata?.resolverAction || row.reviewer_slot === 'resolver') {
           errors.push({ code: 'quality_reviewer_scope_mismatch', message: `Quality assessment scope is invalid for record ${recordId}.` });
         }
       });
@@ -361,23 +449,49 @@
       if (projectId !== stateProjectId) {
         errors.push({ code: 'project_identity_mismatch', message: 'Reviewer Bundle does not match the target project.' });
       }
-      const expectedBaseFingerprint = buildProjectBaseFingerprint(state);
+      const source = value.reviewScope === 'full_text' ? getHandoffState(state, true) : state;
+      const expectedBaseFingerprint = buildProjectBaseFingerprint(source);
       if (value.baseFingerprint && value.baseFingerprint !== expectedBaseFingerprint) {
         errors.push({ code: 'base_fingerprint_mismatch', message: 'Reviewer Bundle base fingerprint does not match the target project.' });
       }
-      const expectedSourceManifestHash = buildSourceManifestHash(state);
-      const expectedRecordsHash = buildRecordsHash(state);
+      const expectedSourceManifestHash = buildSourceManifestHash(source);
+      const expectedRecordsHash = buildRecordsHash(source);
       if (value.sourceManifestHash && value.sourceManifestHash !== expectedSourceManifestHash) {
         errors.push({ code: 'source_manifest_hash_mismatch', message: 'Reviewer Bundle source manifest does not match the target project.' });
       }
       if (value.recordsHash && value.recordsHash !== expectedRecordsHash) {
         errors.push({ code: 'records_hash_mismatch', message: 'Reviewer Bundle records do not match the target project.' });
       }
-      if (value.recordCount !== undefined && value.recordCount !== (Array.isArray(state.uploadedData) ? state.uploadedData.length : 0)) {
+      if (value.recordCount !== undefined && value.recordCount !== (Array.isArray(source.uploadedData) ? source.uploadedData.length : 0)) {
         errors.push({ code: 'record_count_mismatch', message: 'Reviewer Bundle record count does not match the target project.' });
       }
-      if (value.bundleType === 'reviewer_decision_bundle' && value.bundleId && getAppliedBundleIds(state, options).has(value.bundleId)) {
-        errors.push({ code: 'duplicate_bundle', message: 'This Reviewer Decision Bundle has already been applied.' });
+      if (value.bundleType === 'reviewer_decision_bundle') {
+        if (value.bundleId && getAppliedBundleIds(state, options).has(value.bundleId)) {
+          errors.push({ code: 'duplicate_bundle', message: 'This Reviewer Decision Bundle has already been applied.' });
+        }
+        const assigned = new Set(reviewRecords(state).map((record, index) => getRecordBase(record, index).id));
+        const previous = new Map((state.screeningDecisions || []).map(row => [getDecisionKey(row), row]));
+        for (const row of screeningDecisions) {
+          if (!assigned.has(getDecisionRecordId(row))) {
+            errors.push({ code: 'unassigned_record', message: 'A reviewer decision is outside this full-text assignment.' });
+          }
+          const current = previous.get(getDecisionKey(row));
+          if (!current || stableStringify(current) === stableStringify(row)) continue;
+          const revised = current.metadata?.revision || row?.metadata?.revision;
+          if (compareDecisionFreshness(current, row) >= 0 ||
+            (revised && current.decisionId !== row?.decisionId)) {
+            errors.push({ code: 'stale_decision', message: 'Older or divergent decision. Keep this project and check the reviewer revision.' });
+          }
+        }
+        const assessments = new Map((state.qualityAssessments || []).map(row => [getDecisionRecordId(row), row]));
+        for (const [id, entries] of Object.entries(qualityReviewerAssessments)) {
+          const current = assessments.get(id)?.reviewer_assessments?.[reviewerId];
+          const row = entries?.[reviewerId];
+          if (!assigned.has(id) || (current && stableStringify(current) !== stableStringify(row)
+            && !(Date.parse(getDecisionUpdatedAt(row)) > Date.parse(getDecisionUpdatedAt(current))))) {
+            errors.push({code:'stale_quality_assessment', message:'Outside assignment or stale reviewer assessment.'});
+          }
+        }
       }
     }
 
@@ -399,7 +513,7 @@
   }
 
   function createCollaborationSeedPackage(projectState, options = {}) {
-    const state = projectState || {};
+    const state = getHandoffState(projectState || {}, options.fulltextOnly === true);
     const projectId = getProjectId(state);
     const sourceManifestHash = buildSourceManifestHash(state);
     const decisionsHash = buildDecisionsHash([], {});
@@ -450,7 +564,9 @@
   }
 
   function createReviewerDecisionBundle(projectState, options = {}) {
-    const state = projectState || {};
+    const scoped = options.fulltextOnly === true || projectState?.reviewScope === 'full_text'
+      || Boolean(projectState?.screeningResults?.reviewerSeedSlot);
+    const state = scoped ? getHandoffState(projectState, true) : projectState || {};
     const reviewerId = normalizeString(options.reviewerId || options.reviewer_id, '');
     if (!reviewerId) {
       throw new Error('reviewerId is required to create a reviewer decision bundle.');
@@ -469,6 +585,7 @@
       schemaVersion: REVIEWER_BUNDLE_SCHEMA_VERSION,
       contractVersion: BUNDLE_CONTRACT_VERSION,
       bundleType: 'reviewer_decision_bundle',
+      ...(scoped ? { reviewScope: 'full_text' } : {}),
       exportedAt: normalizeString(options.exportedAt, '') || nowIso(),
       baseFingerprint: buildProjectBaseFingerprint(state),
       sourceManifestHash,
@@ -523,12 +640,11 @@
   }
 
   function compareDecisionFreshness(left, right) {
-    const leftTime = getDecisionUpdatedAt(left);
-    const rightTime = getDecisionUpdatedAt(right);
-    if (leftTime !== rightTime) return leftTime.localeCompare(rightTime);
-    return normalizeString(left && (left.decisionId || left.decision_id), '').localeCompare(
-      normalizeString(right && (right.decisionId || right.decision_id), '')
-    );
+    if (left?.metadata?.revision || right?.metadata?.revision) {
+      return (left?.metadata?.revision || 0) - (right?.metadata?.revision || 0);
+    }
+    const delta = Date.parse(getDecisionUpdatedAt(left)) - Date.parse(getDecisionUpdatedAt(right));
+    return Number.isFinite(delta) ? delta : 0;
   }
 
   function mergeScreeningDecisions(existingDecisions, incomingDecisions) {
@@ -596,6 +712,9 @@
       appliedBundleIds: state.appliedReviewerBundleIds,
     });
 
+    if (incoming.bundleType !== 'reviewer_decision_bundle') {
+      throw bundleError('Expected a reviewer decision bundle.', { ok: false, errors: [{ code:'invalid_bundle_type' }] });
+    }
     const nextAppliedBundleIds = normalizeAppliedBundleIds([
       ...(Array.isArray(state.appliedReviewerBundleIds) ? state.appliedReviewerBundleIds : []),
       incoming.bundleId,
@@ -621,7 +740,12 @@
       });
     }
     return {
-      ...clonePlain(bundle, {}),
+      ...getBaseStatePayload(bundle),
+      reviewMode: 'dual',
+      screeningResults: {
+        ...clonePlain(bundle.screeningResults, {}),
+        reviewerSeedSlot: getBundleReviewerId(bundle) === 'reviewer_B' ? 'B' : 'A',
+      },
       screeningDecisions: [],
       qualityAssessments: [],
       projectHistory: [],

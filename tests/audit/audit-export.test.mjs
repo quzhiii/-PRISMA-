@@ -43,7 +43,8 @@ test('builds project manifest and PRISMA counts export objects', () => {
   assert.equal(countsExport.source, 'screening_decisions_and_audit_events');
   assert.equal(countsExport.counts.recordsImported, 1);
   assert.equal(countsExport.counts.duplicatesRemoved, 1);
-  assert.equal(countsExport.counts.studiesIncluded, 1);
+  assert.equal(countsExport.counts.reportsIncluded, 1);
+  assert.equal(countsExport.counts.studiesIncluded, null, 'study mapping is unconfirmed');
 });
 
 test('builds AI usage registry and PRISMA-trAIce report exports', () => {
@@ -868,7 +869,20 @@ test('audit package exports use the stable snake_case ledger schema', () => {
   const header = decisionCsv.split('\n')[0];
   assert.equal(
     header,
-    'decision_id,project_id,record_id,source_file,source_database,screening_stage,human_decision,exclusion_reason,reviewer_id,conflict_status,quality_appraisal_status,ai_assistance_used,ai_model,ai_prompt_hash,ai_output_summary,final_export_status,updated_at'
+    'decision_id,project_id,record_id,source_file,source_database,screening_stage,human_decision,exclusion_reason,reviewer_id,conflict_status,quality_appraisal_status,ai_assistance_used,ai_model,ai_prompt_hash,ai_output_summary,final_export_status,updated_at,decision_source,source_detail,source_id,recorded_decision,decision_status,revision,review_status,effective_decision_id,original_reason'
   );
   assert.match(decisionCsv, /decision-1,project-1,record-1,cnki\.rdf,CNKI,full_text,exclude,wrong_population,reviewer-1,none,queued,false,,,,excluded,2026-04-28T00:02:00\.000Z/);
+});
+
+test('M1 audit pack does not invent agreement or kappa without independent pairs', () => {
+  const reviewSummary = { agreementMetrics: { pairCount: 0, percentAgreement: null, cohensKappa: null } };
+  for (const [language, expected] of [['en', /Agreement: not calculated[\s\S]+kappa: not calculated/i],
+    ['zh', /一致率：未计算[\s\S]+kappa：未计算/i]]) {
+    const md = AuditEngine.buildDefenseReadyAuditPackMarkdown({}, [], [], { language, dualReviewSummary: reviewSummary });
+    assert.match(md, expected);
+  }
+  const mdWithPairs = AuditEngine.buildDefenseReadyAuditPackMarkdown({}, [], [], {
+    language: 'en', dualReviewSummary: {agreementMetrics:{pairCount:2,percentAgreement:0.5,cohensKappa:0}}
+  });
+  assert.match(mdWithPairs, /Agreement: 50%[\s\S]+kappa: 0(?:\r?\n|$)/i);
 });

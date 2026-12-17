@@ -287,3 +287,50 @@ test('classifies browser storage failures for user-facing save diagnostics', () 
   assert.equal(ProjectPackageEngine.classifyStorageError(unavailable), 'storage_unavailable');
   assert.equal(ProjectPackageEngine.classifyStorageError(new Error('unknown')), 'storage_write_failed');
 });
+
+test('M1 marks new backups, warns on unmarked v2.5 and retains the original pre-ledger decisions without counting them', () => {
+  const current = ProjectPackageEngine.buildProjectPackage(makeCurrentProject());
+  assert.equal(current.integrityRevision, 'M1-review-v1');
+  const warning = item => item.code === 'legacy_review_integrity';
+  assert.equal(ProjectPackageEngine.diagnoseProjectPackage(current).warnings.some(warning), false);
+  for (const version of ['1.1', '2.5-dual-review-release']) {
+    const original = makeCurrentProject({
+      version,
+      reviewDecisions: { 'reviewer-a': { 0: { notes: 'Earlier A notes' } } },
+      dualReviewResults: { A: {}, B: {}, final: { 0: { decision: 'include', notes: 'Earlier adjudication' } } },
+      dualReviewConflictState: { screeningConflicts: [{ id: 'earlier' }] },
+    });
+    const before = JSON.stringify(original);
+    const diagnosis = ProjectPackageEngine.diagnoseProjectPackage(original);
+    assert.equal(diagnosis.ok, true);
+    assert.equal(diagnosis.normalized.integrityRevision, undefined);
+    assert.equal(diagnosis.warnings.some(warning), true);
+    assert.deepEqual(diagnosis.normalized.screeningDecisions, []);
+    const archive = diagnosis.normalized.legacyReviewArchive;
+    assert.equal(archive.sourceVersion, version);
+    assert.deepEqual(archive.reviewDecisions, original.reviewDecisions);
+    assert.deepEqual(archive.dualReviewResults, original.dualReviewResults);
+    assert.deepEqual(archive.dualReviewConflictState, original.dualReviewConflictState);
+    diagnosis.normalized.dualReviewResults.final = {};
+    assert.equal(JSON.stringify(original), before);
+    const resaved = ProjectPackageEngine.buildProjectPackage(diagnosis.normalized);
+    const reopened = ProjectPackageEngine.parseProjectPackageText(JSON.stringify(resaved));
+    assert.equal(reopened.normalized.integrityRevision, current.integrityRevision);
+    assert.equal(reopened.warnings.some(warning), true);
+    assert.deepEqual(reopened.normalized.legacyReviewArchive, archive);
+    assert.deepEqual(reopened.normalized.legacyReviewArchive.dualReviewResults, original.dualReviewResults);
+  }
+});
+
+
+test('M1 rejects structurally malformed source inventory, full-text queue or reviewer role', () => {
+  const reviewer = makeCurrentProject({ screeningResults: {
+    counts:{}, included:[], excluded:[], reviewerSeedSlot:'B', fulltextRecords:[{record_id:'assigned'}],
+  } });
+  assert.equal(ProjectPackageEngine.diagnoseProjectPackage(reviewer).ok, true);
+  for (const fields of [{intakeRecords: {}}, {fulltextRecords: [null]}, {reviewerSeedSlot: 'unknown'},
+    {reviewerSeedSlot: 'B', intakeRecords: [{record_id:'assigned'}]}]) {
+    const packageState = makeCurrentProject({ screeningResults: {counts:{}, included:[], excluded:[], ...fields} });
+    assert.equal(ProjectPackageEngine.diagnoseProjectPackage(packageState).ok, false);
+  }
+});

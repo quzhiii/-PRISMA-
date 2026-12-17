@@ -35,6 +35,11 @@
 
       <h1 class="sr-only"><span class="zh">PRISMA Workbench 文献筛选与复核工作台</span><span class="en">PRISMA Workbench Literature Screening and Review Workspace</span></h1>
 
+      <div id="review-integrity-warning" class="info-box hidden" role="status">
+        <span class="zh">旧版项目：请对照原文核对摘要、统计符号和待审决定。已丢失的文字无法恢复。原有按序号记录的复核意见仅随备份保留，不计入结果。</span>
+        <span class="en">Legacy project: verify abstracts, statistical symbols and pending decisions against the source. Missing text cannot be recovered. Index-based votes remain in the backup only and do not count.</span>
+      </div>
+
       <div class="steps-indicator workspace-steps">
         <div class="step active" id="step-indicator-1">
           <div class="step-circle">1</div>
@@ -72,7 +77,7 @@
           <div>
             <div class="card-kicker step-badge"><span class="zh">项目入口</span><span class="en">Project entry</span></div>
             <h2 class="card-title"><span class="zh">开始或恢复项目</span><span class="en">Start or resume a project</span></h2>
-            <p class="section-subtitle"><span class="zh">选择 Demo、新建导入或恢复已有项目。数据默认在当前浏览器本地处理，应用不会自动上传项目记录。</span><span class="en">Choose a demo, a new import, or an existing project. Data is processed locally in this browser by default, and project records are not uploaded automatically.</span></p>
+            <p class="section-subtitle"><span class="zh">先在数据库检索，再导入题录。项目默认在本浏览器处理。换设备或清理站点数据前，先保存项目。</span><span class="en">Search databases first, then import their records. Projects are processed locally by default. Save your project before changing devices or clearing site data.</span></p>
           </div>
         </div>
         <div class="route-grid">
@@ -101,6 +106,7 @@
           <div class="button-group">
             <button type="button" class="btn btn-primary" onclick="setReviewMode('single')"><span class="zh">单人复核</span><span class="en">Single review</span></button>
             <button type="button" class="btn btn-secondary" onclick="setReviewMode('dual')"><span class="zh">双人独立复核</span><span class="en">Dual independent review</span></button>
+            <button type="button" class="btn btn-secondary" onclick="importCollaborationSeedPackage()"><span class="zh">接收双审任务包</span><span class="en">Receive review seed</span></button>
           </div>
         </div>
         <div id="project-recovery-options" class="surface-panel workspace-side-panel hidden" style="margin-top: 20px;">
@@ -127,15 +133,15 @@
         <div class="task-start-strip workspace-toolbar primary-action-zone">
           <div class="task-start-copy">
             <h3><span class="zh">导入文献记录</span><span class="en">Import literature records</span></h3>
-            <p><span class="zh">上传真实项目文件，或使用公开演示数据快速走通 onboarding、流程和字段映射。</span><span class="en">Upload project files or use the public demo dataset to walk through onboarding, workflow, and field mapping.</span></p>
+            <p><span class="zh">选择数据库导出的题录文件。如有项目备份，请点「查看恢复选项」，再选择完整项目 JSON。</span><span class="en">Choose records exported from a database. To restore a backup, select Show recovery options, then Choose full-project JSON.</span></p>
             <ul class="task-checklist">
-              <li><span class="zh">上传真实数据库导出文件</span><span class="en">Upload real database exports</span></li>
-              <li><span class="zh">或先用公开演示数据体验流程</span><span class="en">Or use the public demo dataset first</span></li>
-              <li><span class="zh">确认字段和去重结果</span><span class="en">Check mapping and dedupe</span></li>
+              <li><span class="zh">保留各来源的原始导出文件</span><span class="en">Keep each original source file</span></li>
+              <li><span class="zh">没有题录？先加载公开演示数据</span><span class="en">No records yet? Try the public demo</span></li>
+              <li><span class="zh">逐个来源核对记录数和字段映射</span><span class="en">Check counts and field mappings by source</span></li>
             </ul>
           </div>
           <div class="task-start-actions">
-            <button type="button" class="btn btn-primary" id="uploadFilesButton" onclick="openFilePicker()"><span class="zh">上传真实项目文件</span><span class="en">Upload real project files</span></button>
+            <button type="button" class="btn btn-primary" id="uploadFilesButton" onclick="openFilePicker()"><span class="zh">导入数据库题录</span><span class="en">Import database records</span></button>
             <button type="button" class="btn btn-secondary" onclick="loadSampleData()"><span class="zh">加载公开演示数据</span><span class="en">Load Public Demo Dataset</span></button>
             <button type="button" class="btn btn-secondary" onclick="toggleDatabaseGuide()"><span class="zh">查看数据库导出教程</span><span class="en">View Export Guide</span></button>
             <button type="button" class="btn btn-secondary" onclick="showVideoTutorial()"><span class="zh">打开视频教程</span><span class="en">Open Video Guide</span></button>
@@ -495,6 +501,7 @@
           <div id="conservativeAiQueuePanel"></div>
         </div>
 
+        <div class="info-box workspace-info-panel" style="margin-bottom:16px;min-width:0" id="m1-title-review"></div>
         <div class="grid-4 workspace-stat-grid" id="statsGrid">
           <div class="stat-card"><div class="stat-label"><span class="zh">数据库识别</span><span class="en">Database identified</span></div><div class="stat-value" id="stat-identified-db">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">其他来源</span><span class="en">Other sources</span></div><div class="stat-value" id="stat-identified-other">0</div></div>
@@ -596,6 +603,11 @@
         </div>
 
         <div id="conservativeAiStep4ContextBanner"></div>
+        <div id="review-progress" class="info-box" role="status" aria-live="polite"></div>
+        <div class="button-group">
+          <button type="button" class="btn btn-secondary" onclick="downloadFile('dual_review_agreement')"><span class="zh">导出复核进度（非最终）</span><span class="en">Export review progress (draft)</span></button>
+          <button type="button" class="btn btn-secondary" onclick="saveProject()"><span class="zh">下载项目备份</span><span class="en">Download project backup</span></button>
+        </div>
 
         <div class="info-box workspace-info-panel" style="margin-bottom: 20px;">
           <h3><span class="zh">审核模式</span><span class="en">Review Mode</span></h3>
@@ -613,7 +625,7 @@
               <button type="button" id="reviewer-a-btn" class="btn btn-primary" onclick="switchReviewer('A')">🔵 <span class="zh">审查员A</span><span class="en">Reviewer A</span></button>
               <button type="button" id="reviewer-b-btn" class="btn btn-secondary" onclick="switchReviewer('B')">⚪ <span class="zh">审查员B</span><span class="en">Reviewer B</span></button>
             </div>
-            <p class="muted-text" style="margin-top: 10px;"><span class="zh">切换审稿人后，下面的全文复核表会恢复该审稿人的独立决定。</span><span class="en">Switching reviewers restores that reviewer's independent decisions in the full-text table below.</span></p>
+            <p class="muted-text" style="margin-top: 10px;"><span class="zh">仅全文支持双审。切换角色是本地分栏，不是安全隔离；独立复核请用不同浏览器配置，通过 Seed 和决定包交接。</span><span class="en">Dual review covers full text only. Local role switching is not secure isolation. For independent review use separate browser profiles and exchange a seed and a decision bundle.</span></p>
           </div>
         </div>
 
@@ -665,7 +677,7 @@
             </div>
             <div>
               <h3 style="margin-top: 0;"><span class="zh">快捷键</span><span class="en">Keyboard Shortcuts</span></h3>
-              <p class="muted-text"><kbd>1-6</kbd> <span class="zh">快速选择原因</span><span class="en">Choose reason</span> / <kbd>Space</kbd> <span class="zh">保留</span><span class="en">Keep</span> / <kbd>↑↓</kbd> <span class="zh">切换文献</span><span class="en">Navigate records</span></p>
+              <p class="muted-text"><kbd>1-6</kbd> <span class="zh">快速选择原因</span><span class="en">Choose reason</span> / <kbd>Space</kbd> <span class="zh">定位首条待审（输入框外）</span><span class="en">Focus first pending row (outside controls)</span></p>
             </div>
           </div>
         </div>
@@ -708,14 +720,14 @@
           <div>
             <div class="card-kicker step-badge">STEP 05</div>
             <h2 class="card-title"><span class="zh">质量评价</span><span class="en">Quality Assessment</span></h2>
-            <p class="section-subtitle"><span class="zh">质量评价是在确定纳入研究后，对每篇研究的方法学质量、偏倚风险和证据可信度做一致记录。它帮助判断结论有多可靠，也让后续 PRISMA 报告和审计追溯更清楚。</span><span class="en">Quality assessment records each included study's methodological quality, risk of bias, and evidence certainty in a consistent way. It helps reviewers judge how reliable the findings are and keeps later PRISMA reporting auditable.</span></p>
+            <p class="section-subtitle"><span class="zh">逐篇记录偏倚风险、原文依据和审稿备注。研究设计只是候选提示，不能据此判定质量，也不等于某个结局的证据等级。</span><span class="en">Record each report’s risk of bias, supporting text and notes. A design hint is neither an appraisal nor a certainty rating for an outcome.</span></p>
           </div>
         </div>
 
         <div class="task-start-strip workspace-toolbar primary-action-zone" style="margin-bottom: var(--space-20);">
           <div class="task-start-copy">
             <h3><span class="zh">建立质量评价队列</span><span class="en">Prepare the quality queue</span></h3>
-            <p><span class="zh">先为最终纳入研究生成质量评价条目，确认研究设计、工具族和证据等级基线，再进入正式导出。</span><span class="en">Seed quality-assessment entries for included studies, confirm design/tool/evidence defaults, then move to export.</span></p>
+            <p><span class="zh">为纳入的报告建立条目。先核对候选设计和适用工具，再填写各领域判断。</span><span class="en">Prepare entries for included reports. Check the design hint and tool before recording domain judgements.</span></p>
             <ul class="task-checklist">
               <li><span class="zh">先生成质量评价条目</span><span class="en">Seed assessment entries</span></li>
               <li><span class="zh">再核对研究设计和工具族</span><span class="en">Review study design and tool family</span></li>
@@ -730,18 +742,18 @@
 
         <div class="info-box workspace-info-panel" style="margin-bottom: 20px; border-left-color: var(--color-info);">
           <h3><span class="zh">当前版本如何处理质量评价</span><span class="en">How this version handles quality assessment</span></h3>
-          <p><span class="zh">当前质量评价流程会为最终纳入研究生成结构化质量评价记录、evidence_table.csv 和 GRADE summary 骨架，包含研究设计、正式模板、建议工具族、领域条目、PICOS、效应量和证据等级基线。研究者仍需人工核对和确认最终 GRADE；真实 AI provider 不会默认接入。</span><span class="en">The current quality appraisal workflow creates structured quality appraisal records, evidence_table.csv, and a GRADE summary scaffold for included studies, including study design, template, recommended tool family, domain items, PICOS, effect fields, and baseline evidence level. Reviewers still confirm final GRADE manually; no real AI provider is connected by default.</span></p>
+          <p><span class="zh">模板只提供记录框架，不能替代正式评价工具。GRADE 需按结局评价证据总体。请在导出的摘要骨架中另行填写；不适用时可以标记 N/A。默认不连接外部 AI 服务。</span><span class="en">Templates are recording aids, not complete appraisal instruments. Assess the body of evidence separately for each outcome in the GRADE scaffold, or mark N/A for this review. No real AI provider is connected by default.</span></p>
         </div>
 
         <div class="grid-4 workspace-stat-grid" style="margin-bottom: 16px;">
-          <div class="stat-card"><div class="stat-label"><span class="zh">待评价研究</span><span class="en">Included studies</span></div><div class="stat-value" id="quality-total-studies">0</div></div>
+          <div class="stat-card"><div class="stat-label"><span class="zh">纳入报告</span><span class="en">Included reports</span></div><div class="stat-value" id="quality-total-studies">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">未开始</span><span class="en">Not started</span></div><div class="stat-value" id="quality-status-not-started">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">进行中</span><span class="en">In progress</span></div><div class="stat-value" id="quality-status-in-progress">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">已完成</span><span class="en">Completed</span></div><div class="stat-value" id="quality-status-completed">0</div></div>
         </div>
 
         <div class="surface-panel workspace-side-panel secondary-info-zone" style="margin-bottom: 16px;">
-          <h3 style="margin-top: 0;"><span class="zh">研究队列</span><span class="en">Study queue</span></h3>
+          <h3 style="margin-top: 0;"><span class="zh">报告队列</span><span class="en">Report queue</span></h3>
           <div id="qualityAssessmentQueue" class="muted-text"></div>
         </div>
         <div class="surface-panel workspace-side-panel secondary-info-zone">
@@ -751,7 +763,7 @@
 
         <div class="info-box workspace-info-panel secondary-info-zone" style="margin-top: 20px;">
           <h3><span class="zh">下一步</span><span class="en">Next step</span></h3>
-          <p><span class="zh">这一步已经把纳入研究、建议研究设计、质量工具和证据基线稳定存下来。后续完整表单会直接挂接到这些正式记录上继续扩展。</span><span class="en">This step now persists included studies together with suggested design, tool, and baseline evidence so later domain forms can extend real records directly.</span></p>
+          <p><span class="zh">核对并保存每篇报告，换页前先保存。旧版自动等级可能有误，需回到原始材料核查；项目备份保留原记录。</span><span class="en">Save each report before changing pages. Verify unconfirmed historical ratings against the original sources. The project backup retains prior entries.</span></p>
         </div>
 
         <div class="actions">
@@ -765,18 +777,18 @@
           <div>
             <div class="card-kicker step-badge">STEP 06</div>
             <h2 class="card-title"><span class="zh">结果导出</span><span class="en">Export Deliverables</span></h2>
-            <p class="section-subtitle"><span class="zh">汇总最终统计并导出图表、结果表与筛选报告。</span><span class="en">Summarize final counts and export diagrams, study tables, and the screening report.</span></p>
+            <p class="section-subtitle"><span class="zh">核对本轮筛选进度，再选择要导出的图、表和报告。</span><span class="en">Check review progress before choosing figures, tables and reports to export.</span></p>
           </div>
         </div>
 
         <div class="task-start-strip workspace-toolbar primary-action-zone" style="margin-bottom: var(--space-20);">
           <div class="task-start-copy">
-            <h3><span class="zh">导出最终交付物</span><span class="en">Export final deliverables</span></h3>
-            <p><span class="zh">确认统计结果后，导出图表、结果表与筛选报告。</span><span class="en">Confirm the final counts, then export diagrams, study tables, and the screening report.</span></p>
+            <h3><span class="zh">导出前核对</span><span class="en">Before exporting</span></h3>
+            <p><span class="zh">一项研究可能有多份报告，请分别核对报告数与研究数。</span><span class="en">One study may have multiple reports. Check report and study counts separately.</span></p>
             <ul class="task-checklist">
-              <li><span class="zh">先确认最终统计</span><span class="en">Check final counts</span></li>
+              <li><span class="zh">核对待审项和分歧</span><span class="en">Check pending items and disagreements</span></li>
               <li><span class="zh">再选 PRISMA 主题</span><span class="en">Choose PRISMA theme</span></li>
-              <li><span class="zh">最后导出全部结果</span><span class="en">Export all deliverables</span></li>
+              <li><span class="zh">按需下载文件，分享前先脱敏</span><span class="en">Download only what you need and redact before sharing</span></li>
             </ul>
           </div>
           <div class="task-start-actions">
@@ -786,8 +798,8 @@
         </div>
 
         <div class="info-box workspace-info-panel" style="margin-bottom: 20px; border-left-color: var(--color-success);">
-          <h3><span class="zh">筛选已完成</span><span class="en">Screening Complete</span></h3>
-          <p><span class="zh">现在可以把这一轮筛选结果整理成图、表和报告，作为正式项目输出。</span><span class="en">You can now turn this review cycle into final diagrams, tables, and reports for formal project output.</span></p>
+          <h3><span class="zh">可以定稿了吗？</span><span class="en">Can you report final results?</span></h3>
+          <p><span class="zh">如有待审项、未解决的分歧或尚未确认的研究数，导出内容仅作草稿。</span><span class="en">Treat exports as drafts if decisions are pending, conflicts remain open or the study count is unconfirmed.</span></p>
         </div>
 
         <div class="grid-4 workspace-stat-grid" style="margin-bottom: 16px;">
@@ -801,9 +813,10 @@
           <div class="stat-card"><div class="stat-label"><span class="zh">标题/摘要排除</span><span class="en">Title/abstract excluded</span></div><div class="stat-value" id="stat-excluded-ta-final">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">全文评估</span><span class="en">Full-text assessed</span></div><div class="stat-value" id="stat-fulltext-final">0</div></div>
           <div class="stat-card"><div class="stat-label"><span class="zh">全文排除</span><span class="en">Full-text excluded</span></div><div class="stat-value" id="stat-excluded-ft-final">0</div></div>
-          <div class="stat-card"><div class="stat-label"><span class="zh">最终纳入</span><span class="en">Included</span></div><div class="stat-value" id="stat-included-final">0</div></div>
+          <div class="stat-card"><div class="stat-label"><span class="zh">纳入报告</span><span class="en">Included reports</span></div><div class="stat-value" id="stat-included-final">0</div></div>
         </div>
 
+        <div class="info-box workspace-info-panel" style="margin-bottom:16px;min-width:0" id="m1-study-mapping"></div>
         <div id="dedupReviewSummaryFinal"></div>
 
         <div class="two-column workspace-main-grid">
@@ -834,22 +847,22 @@
             <h3 style="margin-top: 0;"><span class="zh">导出文件</span><span class="en">Export Files</span></h3>
             <div class="grid-2" style="gap: 12px; margin-bottom: 12px;">
               <div class="surface-panel" style="padding: 12px;">
-                <label class="form-label" for="included-export-format"><span class="zh">纳入研究格式</span><span class="en">Included format</span></label>
+                <label class="form-label" for="included-export-format"><span class="zh">纳入报告格式</span><span class="en">Included reports: format</span></label>
                 <select id="included-export-format" class="form-input">
                   <option value="csv" selected>CSV</option>
                   <option value="ris">RIS</option>
                   <option value="bibtex">BibTeX</option>
                 </select>
-                <button type="button" class="btn btn-primary" onclick="downloadResultTableExport('included')" style="margin-top: 10px;"><span class="zh">下载纳入研究</span><span class="en">Download Included</span></button>
+                <button type="button" class="btn btn-primary" onclick="downloadResultTableExport('included')" style="margin-top: 10px;"><span class="zh">下载纳入清单</span><span class="en">Download inclusion list</span></button>
               </div>
               <div class="surface-panel" style="padding: 12px;">
-                <label class="form-label" for="excluded-export-format"><span class="zh">排除研究格式</span><span class="en">Excluded format</span></label>
+                <label class="form-label" for="excluded-export-format"><span class="zh">排除记录或报告格式</span><span class="en">Excluded records or reports: format</span></label>
                 <select id="excluded-export-format" class="form-input">
                   <option value="csv" selected>CSV</option>
                   <option value="ris">RIS</option>
                   <option value="bibtex">BibTeX</option>
                 </select>
-                <button type="button" class="btn btn-primary" onclick="downloadResultTableExport('excluded')" style="margin-top: 10px;"><span class="zh">下载排除研究</span><span class="en">Download Excluded</span></button>
+                <button type="button" class="btn btn-primary" onclick="downloadResultTableExport('excluded')" style="margin-top: 10px;"><span class="zh">下载排除清单</span><span class="en">Download exclusions</span></button>
               </div>
             </div>
             <div class="button-group">
@@ -863,7 +876,7 @@
               <button type="button" class="btn btn-secondary" onclick="downloadAllFiles()"><span class="zh">下载全部</span><span class="en">Download All</span></button>
             </div>
             <h4 style="margin: 18px 0 8px;"><span class="zh">审计包</span><span class="en">Audit Package</span></h4>
-            <p class="section-subtitle" style="margin-bottom: 10px;"><span class="zh">审计包记录完整的筛选过程证据，全部在浏览器本地生成，不会自动上传。可用于方法学附录、审稿回复或研究团队内部分享。</span><span class="en">The audit package captures the full screening evidence chain. Everything is generated locally in your browser and never uploaded automatically. Use it for methodology appendices, reviewer responses, or team sharing.</span></p>
+            <p class="section-subtitle" style="margin-bottom: 10px;"><span class="zh">整包可能含完整项目备份、原始题录、备注和复核者标识。不要直接公开；请先核对收件人和分享权限。</span><span class="en">A full export may include a project backup, source records, notes and reviewer IDs. Do not publish it as is. Check recipients and permissions first.</span></p>
             <div class="button-group audit-package-downloads">
               <button type="button" class="btn btn-secondary" onclick="downloadFile('dual_review_conflicts')"><span class="zh">Dual-review conflicts CSV</span><span class="en">Dual-review Conflicts</span></button>
               <button type="button" class="btn btn-secondary" onclick="downloadFile('dual_review_agreement')"><span class="zh">Agreement metrics JSON</span><span class="en">Agreement Metrics</span></button>
@@ -911,15 +924,15 @@
                   </tr>
                   <tr style="border-bottom: 1px solid var(--border, #eee);">
                     <td style="padding: 4px 8px;"><code>quality_appraisal.csv</code></td>
-                    <td style="padding: 4px 8px;"><span class="zh">质量评价导出：每条纳入研究的模板、工具族、领域判断、支持引文、审稿备注和状态</span><span class="en">Quality appraisal export: template, tool family, domain judgement, supporting quote, reviewer note, and status for included studies</span></td>
+                    <td style="padding: 4px 8px;"><span class="zh">逐篇导出领域判断、支持原文、备注、记录者和来源；未评价的项目保留待评状态。</span><span class="en">Quality appraisal export: template, tool family, domain judgement, supporting text, notes, reviewer and provenance for each report. Unassessed items remain unassessed.</span></td>
                   </tr>
                   <tr style="border-bottom: 1px solid var(--border, #eee);">
                     <td style="padding: 4px 8px;"><code>evidence_table.csv</code></td>
-                    <td style="padding: 4px 8px;"><span class="zh">证据表导出：每条纳入研究的 PICOS、效应量、质量判断、证据确定性和备注；GRADE 仍需人工确认</span><span class="en">Evidence table export: PICOS, effect measure, quality judgement, certainty of evidence, and notes for each included study; GRADE remains human-confirmed</span></td>
+                    <td style="padding: 4px 8px;"><span class="zh">逐篇列出 PICOS、效应量、人工判断与来源。历史等级单列待核，不作为 GRADE 结论。</span><span class="en">Evidence table export: PICOS, effect measure, quality judgement and source for each report. Prior ratings are separate and unverified. GRADE remains human-confirmed at the outcome level.</span></td>
                   </tr>
                   <tr style="border-bottom: 1px solid var(--border, #eee);">
                     <td style="padding: 4px 8px;"><code>grade_summary.csv</code></td>
-                    <td style="padding: 4px 8px;"><span class="zh">GRADE 摘要骨架：按 outcome / PICOS 聚合研究、效应摘要、质量判断摘要和基线确定性；最终 GRADE 和降级理由保留给人工确认</span><span class="en">GRADE summary scaffold: groups studies by outcome / PICOS with effect summary, quality judgement summary, and baseline certainty; final GRADE and downgrade reasons stay human-confirmed</span></td>
+                    <td style="padding: 4px 8px;"><span class="zh">按结局和 PICO 汇总。报告数不等于独立研究数，未映射时研究数留空。GRADE 等级及理由需另行人工填写。</span><span class="en">GRADE summary scaffold: groups studies by outcome / PICOS only with explicit mapping. Otherwise, report counts are shown and study counts remain blank; final GRADE and downgrade reasons stay human-confirmed.</span></td>
                   </tr>
                   <tr>
                     <td style="padding: 4px 8px;"><code>audit_summary.md</code></td>
@@ -1063,6 +1076,10 @@
       document.documentElement.dataset.lang = nextLang;
       try { localStorage.setItem('prisma_lang', nextLang); } catch (_) {}
       applyLangVisibility();
+      if (typeof refreshPrismaLedger === 'function' && typeof screeningResults !== 'undefined' && screeningResults) {
+        renderPrismaPanels(refreshPrismaLedger());
+        renderPrismaTotals(screeningResults.counts);
+      }
       if (typeof renderAiSuggestionPanel === 'function') {
         renderAiSuggestionPanel();
       }
@@ -1099,6 +1116,8 @@
   </script>
   <script src="../dedup-engine.js?v=20260329-uploadfix3"></script>
   <script src="../literature-screening-v2.2/quality-engine.js?v=20260511-v24-alpha-quality-schema"></script>
+  <script src="../literature-screening-v2.2/bibliography-codec.js?v=m1"></script>
+  <script src="../literature-screening-v2.2/streaming-parser.js?v=m1"></script>
   <script src="../literature-screening-v2.2/import-job-runtime.js?v=20260422-v21-shell"></script>
   <script src="../literature-screening-v2.2/audit-engine.js?v=20260427-v22-audit"></script>
   <script src="../literature-screening-v2.2/dual-review-engine.js?v=20260512-v25-dual-review-exports"></script>

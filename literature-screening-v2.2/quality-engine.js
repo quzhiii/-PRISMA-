@@ -17,6 +17,9 @@
     CROSS_SECTIONAL: 'cross_sectional',
     DIAGNOSTIC_ACCURACY: 'diagnostic_accuracy',
     NON_RANDOMIZED_INTERVENTION: 'non_randomized_intervention',
+    OBSERVATIONAL: 'observational',
+    QUASI_EXPERIMENTAL: 'quasi_experimental',
+    PROTOCOL: 'protocol',
     CASE_REPORT: 'case_report',
     CASE_SERIES: 'case_series',
     OTHER: 'other',
@@ -53,7 +56,7 @@
     NEEDS_FULL_TEXT: 'needs_full_text',
   });
 
-  const QUALITY_APPRAISAL_SCHEMA_VERSION = 'quality_appraisal.v2.4-alpha';
+  const QUALITY_APPRAISAL_SCHEMA_VERSION = 'quality_appraisal.m1';
   const QUALITY_TEMPLATE_VERSION = 'v2.4-alpha';
   const QUALITY_JUDGEMENT_OPTIONS = Object.freeze([
     'low_risk',
@@ -77,8 +80,12 @@
     'overall_judgement',
     'status',
     'updated_at',
+    'design_candidate',
+    'design_source',
+    'appraisal_source',
+    'reviewer_id',
   ]);
-  const EVIDENCE_TABLE_SCHEMA_VERSION = 'evidence_table.v2.4-beta';
+  const EVIDENCE_TABLE_SCHEMA_VERSION = 'evidence_table.m1';
   const EVIDENCE_TABLE_COLUMNS = Object.freeze([
     'record_id',
     'title',
@@ -94,8 +101,19 @@
     'quality_judgement',
     'certainty_of_evidence',
     'notes',
+    'design_candidate',
+    'design_source',
+    'appraisal_status',
+    'appraisal_source',
+    'reviewer_id',
+    'reported_judgement',
+    'reported_certainty',
+    'certainty_source',
+    'study_id',
+    'report_id',
+    'grade_reviewer_id',
   ]);
-  const GRADE_SUMMARY_SCHEMA_VERSION = 'grade_summary.v2.4';
+  const GRADE_SUMMARY_SCHEMA_VERSION = 'grade_summary.m1';
   const GRADE_SUMMARY_COLUMNS = Object.freeze([
     'outcome',
     'population',
@@ -111,14 +129,10 @@
     'grade_status',
     'downgrade_reasons',
     'notes',
+    'report_count',
+    'study_count_status',
+    'grade_reviewer_id',
   ]);
-
-  const EVIDENCE_ORDER = [
-    EVIDENCE_LEVELS.VERY_LOW,
-    EVIDENCE_LEVELS.LOW,
-    EVIDENCE_LEVELS.MODERATE,
-    EVIDENCE_LEVELS.HIGH,
-  ];
 
   const QUALITY_APPRAISAL_TEMPLATES = Object.freeze({
     [STUDY_DESIGN_FAMILIES.RCT]: createQualityTemplate({
@@ -301,6 +315,7 @@
   function getAssessmentRecordId(record, fallbackIndex) {
     const candidate = pickFirstNonEmpty(
       record && record.record_id,
+      record && record.recordId,
       record && record.id,
       record && record._engine_record_id,
       getRecordDoi(record),
@@ -338,46 +353,41 @@
     return readRecordField(record, ['doi', 'DOI', 'DO', 'identifier_raw']);
   }
 
+  // These cues only select a candidate template. A sample, blinding or an
+  // isolated mention of "randomized" is not evidence of random allocation.
   function detectStudyDesignFamily(recordOrText) {
-    const text = buildSearchText(recordOrText);
+    const record = typeof recordOrText === 'string' ? { title: recordOrText } : (recordOrText || {});
+    const clean = (text) => normalizeText(text).replace(/[‐‑‒–—−_]/g, '-');
+    const title = clean(getRecordTitle(record));
+    const type = clean(getRecordPublicationType(record));
+    const body = clean([getRecordAbstract(record), getRecordKeywords(record), getRecordStudyDesign(record)].join(' '));
+    const d = STUDY_DESIGN_FAMILIES;
 
-    if (/systematic review|meta-analysis|meta analysis|systematic literature review|系统综述|荟萃分析|meta分析/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.SYSTEMATIC_REVIEW;
+    if (/\bprotocol\b|研究方案|试验方案|試驗方案|研究計畫/.test(title + ' ' + type)
+        || /\b(?:this|study|trial|review) protocol (?:describes|for|outlines)\b|本研究方案/.test(body)) return d.PROTOCOL;
+
+    function candidate(text) {
+      if (/systematic (?:literature )?review|meta[- ]analysis|系统综述|荟萃分析|meta\s*分析/.test(text)) return d.SYSTEMATIC_REVIEW;
+      if (/case series|病例系列/.test(text)) return d.CASE_SERIES;
+      if (/case report|病例报告/.test(text)) return d.CASE_REPORT;
+      if (/quasi[- ]?(?:experiment|random)|interrupted time series|differences?[- ]in[- ]differences?|准实验|类实验|中断时间序列|双重差分/.test(text)) return d.QUASI_EXPERIMENTAL;
+      if (/case[- ]?control|病例对照/.test(text)) return d.CASE_CONTROL;
+      if (/cross[- ]?sectional|survey study|横断面/.test(text)) return d.CROSS_SECTIONAL;
+      if (/\bcohort\b|队列研究|回顾性队列/.test(text)) return d.COHORT;
+      if (/\bobservational\b|观察性研究/.test(text)) return d.OBSERVATIONAL;
+      if (/\bnon[- ]?randomi[sz]ed sampl|(?:非|未)随机(?:抽取|抽样)/.test(text)) return d.OTHER;
+      if (/\b(?:non[- ]?|not (?:a |an )?|without )randomi[sz](?:ed|ation)|\bnot (?:randomly (?:assigned|allocated)|an? rct)\b|(?:非|未|没有|并非|不)(?:采用|进行|经|用)?随机/.test(text)) return d.NON_RANDOMIZED_INTERVENTION;
+      if (/diagnostic accuracy|index test|reference standard|quadas|诊断准确性|诊断试验/.test(text)) return d.DIAGNOSTIC_ACCURACY;
+      if (/\brct\b|\brandomi[sz]ed[- ](?:(?:controlled|clinical|parallel|placebo-controlled|double[- ]blind)[- ,]+)*trials?\b|\brandomly (?:assigned|allocated) (?:to|into)\b|\brandomi[sz]ed (?:to|into)\b|随机(?:分配|分组|对照|双盲对照|单盲对照)/.test(text)) return d.RCT;
+      return d.OTHER;
     }
 
-    if (/case series|病例系列/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.CASE_SERIES;
-    }
-
-    if (/case report|病例报告/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.CASE_REPORT;
-    }
-
-    if (/randomi[sz]ed|double blind|single blind|triple blind|\brct\b|随机.{0,4}对照|双盲|单盲|三盲/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.RCT;
-    }
-
-    if (/diagnostic accuracy|sensitivity|specificity|index test|reference standard|quadas|roc curve|area under the curve|\bauc\b/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.DIAGNOSTIC_ACCURACY;
-    }
-
-    if (/non-randomized|nonrandomized|quasi-experiment|quasi experimental|interrupted time series|difference-in-differences|did\b|instrumental variable|propensity score/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.NON_RANDOMIZED_INTERVENTION;
-    }
-
-    if (/cohort|prospective|retrospective cohort|队列研究|前瞻性|回顾性队列/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.COHORT;
-    }
-
-    if (/case[-\s]?control|病例对照/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.CASE_CONTROL;
-    }
-
-    if (/cross[-\s]?sectional|survey study|横断面/.test(text)) {
-      return STUDY_DESIGN_FAMILIES.CROSS_SECTIONAL;
-    }
-
-    return STUDY_DESIGN_FAMILIES.OTHER;
+    // Prefer a specific title over background references to other designs.
+    const primary = candidate(title);
+    if (primary !== d.OTHER && primary !== d.RCT) return primary;
+    const supporting = candidate(type + ' ' + body);
+    if (primary === d.RCT && ![d.OTHER, d.RCT].includes(supporting)) return d.OTHER;
+    return primary === d.OTHER ? supporting : primary;
   }
 
   function suggestToolFamily(studyDesignFamily) {
@@ -404,23 +414,9 @@
     }
   }
 
-  function getInitialEvidenceLevel(studyDesignFamily) {
-    switch (studyDesignFamily) {
-      case STUDY_DESIGN_FAMILIES.RCT:
-      case STUDY_DESIGN_FAMILIES.SYSTEMATIC_REVIEW:
-        return EVIDENCE_LEVELS.HIGH;
-      case STUDY_DESIGN_FAMILIES.COHORT:
-      case STUDY_DESIGN_FAMILIES.CASE_CONTROL:
-      case STUDY_DESIGN_FAMILIES.CROSS_SECTIONAL:
-      case STUDY_DESIGN_FAMILIES.DIAGNOSTIC_ACCURACY:
-      case STUDY_DESIGN_FAMILIES.NON_RANDOMIZED_INTERVENTION:
-        return EVIDENCE_LEVELS.LOW;
-      case STUDY_DESIGN_FAMILIES.CASE_REPORT:
-      case STUDY_DESIGN_FAMILIES.CASE_SERIES:
-      case STUDY_DESIGN_FAMILIES.OTHER:
-      default:
-        return EVIDENCE_LEVELS.VERY_LOW;
-    }
+  // Compatibility hook. No certainty is assigned from a report design.
+  function getInitialEvidenceLevel() {
+    return 'not_assessed';
   }
 
   function getQualityTemplate(studyDesignFamily) {
@@ -479,64 +475,45 @@
   function buildEvidenceAssessment(input) {
     const payload = input || {};
     const studyDesignFamily = payload.studyDesignFamily || detectStudyDesignFamily(payload.record || payload.text || '');
-    const toolFamily = payload.toolFamily || suggestToolFamily(studyDesignFamily);
-    const initial = payload.initial || getInitialEvidenceLevel(studyDesignFamily);
-    const overallRisk = normalizeOverallRisk(payload.overallRisk);
-    const adjustments = [];
-    let final = initial;
-
-    if (overallRisk === 'high') {
-      final = lowerEvidence(final, 1);
-      adjustments.push({
-        direction: 'downgrade',
-        reason: 'overall_risk_high',
-        steps: 1,
-      });
-    }
-
-    if (overallRisk === 'critical') {
-      final = lowerEvidence(final, 2);
-      adjustments.push({
-        direction: 'downgrade',
-        reason: 'overall_risk_critical',
-        steps: 2,
-      });
-    }
-
-    const extraAdjustments = Array.isArray(payload.adjustments) ? payload.adjustments : [];
-    extraAdjustments.forEach((entry) => {
-      const direction = entry && entry.direction === 'downgrade' ? 'downgrade' : 'note';
-      const steps = Number.isFinite(entry && entry.steps) ? Math.max(0, entry.steps) : 0;
-
-      if (direction === 'downgrade' && steps > 0) {
-        final = lowerEvidence(final, steps);
-      }
-
-      adjustments.push({
-        direction,
-        reason: String((entry && entry.reason) || 'manual_note').trim() || 'manual_note',
-        steps,
-      });
-    });
-
-    if (payload.reviewerOverride) {
-      final = payload.reviewerOverride;
-      adjustments.push({
-        direction: 'override',
-        reason: String(payload.overrideReason || 'reviewer_override'),
-        steps: 0,
-      });
-    }
-
+    const adjustments = Array.isArray(payload.adjustments) ? payload.adjustments.slice() : [];
     return {
       studyDesignFamily,
-      toolFamily,
-      overallRisk,
-      initial,
+      toolFamily: payload.toolFamily || suggestToolFamily(studyDesignFamily),
+      overallRisk: normalizeOverallRisk(payload.overallRisk),
+      initial: payload.initial || 'not_assessed',
       adjustments,
-      final,
-      rationale: adjustments.map((entry) => entry.reason),
+      // Historical reviewer values are preserved, never used as outcome grades.
+      final: payload.reviewerOverride || 'not_assessed',
+      rationale: adjustments.map((entry) => entry && entry.reason).filter(Boolean),
     };
+  }
+
+  function appraisalSource(value, fallback = 'legacy_unverified') {
+    const source = normalizeText(value);
+    if (['ai', 'model', 'model_suggestion'].includes(source)) return 'model_suggestion';
+    return ['human', 'resolver', 'rule_candidate', 'not_assessed', 'legacy_unverified'].includes(source)
+      ? source : fallback;
+  }
+
+  function reportedCertainty(assessment) {
+    return [assessment.certainty_of_evidence, assessment.certaintyOfEvidence,
+      assessment.evidence_final, assessment.evidenceFinal, assessment.manual_grade_certainty]
+      .map(normalizeEvidenceLevel).find(Boolean) || '';
+  }
+
+  function certaintySource(assessment) {
+    if (!reportedCertainty(assessment)) return 'not_assessed';
+    if (assessment.certainty_source === 'legacy_unverified') return 'legacy_unverified';
+    if (appraisalSource(assessment.certainty_source || assessment.source) === 'model_suggestion') return 'model_suggestion';
+    return normalizeStringValue(assessment.override_reason || assessment.overrideReason)
+      && normalizeStringValue(assessment.reviewer_id || assessment.reviewerId)
+      ? 'reviewer_override' : 'legacy_unverified';
+  }
+
+  function isGradeNotApplicable(assessment) {
+    return assessment.grade_applicability === 'not_applicable'
+      && assessment.grade_applicability_source === 'human'
+      && Boolean(normalizeStringValue(assessment.grade_reviewer_id));
   }
 
   function createQualityAssessment(record, overrides) {
@@ -550,7 +527,8 @@
       toolFamily: options.toolFamily || template.recommended_tool_family,
       overallRisk: options.overallRisk,
       adjustments: options.evidenceAdjustments,
-      reviewerOverride: options.overrideReason ? options.evidenceFinal : null,
+      initial: options.evidenceInitial,
+      reviewerOverride: options.evidenceFinal,
       overrideReason: options.overrideReason,
     });
     const domainScores = createTemplateDomainAssessments(template, options.domainScores || options.domains);
@@ -567,6 +545,9 @@
       status,
       study_design: studyDesignFamily,
       study_type: studyDesignFamily,
+      design_candidate: detectStudyDesignFamily(record),
+      design_source: appraisalSource(options.designSource, options.studyDesignFamily ? 'legacy_unverified' : 'rule_candidate'),
+      appraisal_source: appraisalSource(options.appraisalSource, options.overallJudgement || options.overall_judgement || options.domainScores || options.domains ? 'legacy_unverified' : 'not_assessed'),
       tool_family: evidence.toolFamily,
       template_id: options.templateId || options.template_id || template.template_id,
       template_version: template.version,
@@ -576,14 +557,49 @@
       domain_scores: domainScores,
       domains: domainScores,
       overall_risk: evidence.overallRisk,
-      overall_judgement: normalizeJudgement(options.overallJudgement || options.overall_judgement || evidence.overallRisk),
+      overall_judgement: normalizeJudgement(options.overallJudgement || options.overall_judgement || options.overallRisk),
       evidence_initial: evidence.initial,
       evidence_adjustments: evidence.adjustments,
       evidence_final: evidence.final,
+      certainty_source: certaintySource({ evidenceFinal: evidence.final, overrideReason: options.overrideReason,
+        reviewerId: options.reviewerId || options.reviewer_id, certainty_source: options.certaintySource || options.appraisalSource }),
       override_reason: options.overrideReason || '',
       reviewer_id: normalizeStringValue(options.reviewerId || options.reviewer_id || ''),
       notes: options.notes || '',
       updated_at: options.updatedAt || new Date().toISOString(),
+    };
+  }
+
+  // Hydrate without re-running historical downgrades or swapping a saved
+  // reviewer's template for today's title-based candidate. Keep extension fields.
+  function restoreQualityAssessment(record, input, fallbackIndex) {
+    const saved = input || {};
+    const source = record || saved;
+    const recordId = saved.record_id || saved.recordId || getAssessmentRecordId(source, fallbackIndex);
+    const design = saved.study_design || saved.study_type || saved.studyDesignFamily;
+    const base = createQualityAssessment(source, {
+      recordId, studyDesignFamily: design, id: saved.id, assessmentId: saved.assessment_id || saved.assessmentId,
+      projectId: saved.project_id || saved.projectId, updatedAt: saved.updated_at || saved.updatedAt,
+      toolFamily: saved.tool_family || saved.toolFamily, templateId: saved.template_id || saved.templateId,
+      reviewerId: saved.reviewer_id || saved.reviewerId, overallJudgement: saved.overall_judgement || saved.overallJudgement,
+      overallRisk: saved.overall_risk || saved.overallRisk, evidenceAdjustments: saved.evidence_adjustments || saved.evidenceAdjustments,
+      evidenceInitial: saved.evidence_initial || saved.evidenceInitial, evidenceFinal: saved.evidence_final || saved.evidenceFinal,
+      overrideReason: saved.override_reason || saved.overrideReason,
+    });
+    const domains = [saved.domain_scores, saved.domains, saved.domainScores]
+      .find((list) => Array.isArray(list) && list.length) || base.domain_scores;
+    return {
+      ...base, ...saved,
+      // Viewing or exporting an undated legacy entry is not a reviewer edit.
+      updated_at: saved.updated_at ?? saved.updatedAt ?? '',
+      title: saved.title || base.title, abstract: saved.abstract || base.abstract,
+      publication_type: saved.publication_type || base.publication_type,
+      study_design: design || base.study_design,
+      design_candidate: record ? base.design_candidate : (saved.design_candidate || base.design_candidate),
+      design_source: appraisalSource(saved.design_source, design ? 'legacy_unverified' : 'rule_candidate'),
+      appraisal_source: appraisalSource(saved.appraisal_source || saved.source, 'legacy_unverified'),
+      certainty_source: certaintySource(saved),
+      domain_scores: domains, domains: saved.domains || domains,
     };
   }
 
@@ -599,10 +615,13 @@
       needs_full_text: 0,
     };
     const byToolFamily = {};
-    const byEvidence = {};
+    const byAppraisalSource = {};
 
     list.forEach((assessment) => {
-      const status = assessment && assessment.status ? assessment.status : ASSESSMENT_STATUS.NOT_STARTED;
+      let status = normalizeAssessmentStatus(assessment?.status);
+      const source = appraisalSource(assessment?.appraisal_source);
+      if (['complete', 'completed'].includes(status) && (!['human', 'resolver'].includes(source)
+          || normalizeJudgement(assessment?.overall_judgement) === 'not_assessed')) status = 'in_progress';
       if (Object.prototype.hasOwnProperty.call(byStatus, status)) {
         byStatus[status] += 1;
       }
@@ -610,8 +629,7 @@
       const toolFamily = assessment && assessment.tool_family ? assessment.tool_family : TOOL_FAMILIES.GENERIC;
       byToolFamily[toolFamily] = (byToolFamily[toolFamily] || 0) + 1;
 
-      const evidence = assessment && assessment.evidence_final ? assessment.evidence_final : EVIDENCE_LEVELS.VERY_LOW;
-      byEvidence[evidence] = (byEvidence[evidence] || 0) + 1;
+      byAppraisalSource[source] = (byAppraisalSource[source] || 0) + 1;
     });
 
     return {
@@ -621,7 +639,7 @@
       completedAssessments: byStatus.completed + byStatus.complete,
       byStatus,
       byToolFamily,
-      byEvidence,
+      byAppraisalSource,
     };
   }
 
@@ -650,13 +668,17 @@
           study_type: assessment.study_design,
           tool_family: assessment.tool_family,
           template_id: assessment.template_id,
-          domain: domain.domain_id || domain.domain || domain.label || '',
+          domain: domain.domain_id || domain.domain || domain.id || domain.name || domain.label || '',
           judgement: normalizeJudgement(domain.judgement || domain.score || domain.value),
           supporting_quote: domain.supporting_quote || domain.supportingQuote || domain.quote || '',
           reviewer_note: domain.reviewer_note || domain.reviewerNote || domain.note || domain.notes || '',
           overall_judgement: assessment.overall_judgement,
           status: assessment.status,
           updated_at: assessment.updated_at,
+          design_candidate: assessment.design_candidate,
+          design_source: assessment.design_source,
+          appraisal_source: assessment.appraisal_source,
+          reviewer_id: assessment.reviewer_id,
         });
       });
     });
@@ -670,7 +692,9 @@
     const template = getQualityTemplate(studyDesignFamily);
     const recordId = normalizeStringValue(assessment.record_id || assessment.recordId || `record-${index + 1}`);
     const assessmentId = normalizeStringValue(assessment.assessment_id || assessment.assessmentId || assessment.id || `qa-${recordId}`);
-    const domainScores = createTemplateDomainAssessments(template, assessment.domain_scores || assessment.domains || assessment.domainScores);
+    const stored = [assessment.domain_scores, assessment.domains, assessment.domainScores]
+      .find((list) => Array.isArray(list) && list.length);
+    const domainScores = stored ? stored.filter(Boolean) : createTemplateDomainAssessments(template, []);
 
     return {
       assessment_id: assessmentId,
@@ -682,8 +706,13 @@
       template_id: normalizeStringValue(assessment.template_id || assessment.templateId || template.template_id),
       domain_scores: domainScores,
       overall_judgement: normalizeJudgement(assessment.overall_judgement || assessment.overallJudgement || assessment.overall_risk || assessment.overallRisk),
-      evidence_final: normalizeEvidenceLevel(assessment.evidence_final || assessment.evidenceFinal),
-      certainty_of_evidence: normalizeEvidenceLevel(assessment.certainty_of_evidence || assessment.certaintyOfEvidence),
+      design_candidate: assessment.design_candidate || detectStudyDesignFamily(assessment),
+      design_source: appraisalSource(assessment.design_source),
+      appraisal_source: appraisalSource(assessment.appraisal_source || assessment.source),
+      reviewer_id: normalizeStringValue(assessment.reviewer_id || assessment.reviewerId),
+      reported_certainty: reportedCertainty(assessment),
+      certainty_source: certaintySource(assessment),
+      grade_reviewer_id: isGradeNotApplicable(assessment) ? normalizeStringValue(assessment.grade_reviewer_id) : '',
       notes: normalizeStringValue(assessment.notes),
       updated_at: normalizeStringValue(assessment.updated_at || assessment.updatedAt),
     };
@@ -713,22 +742,25 @@
       assessmentsByRecordId.set(assessment.record_id, assessment);
     });
 
-    if (recordList.length === 0) {
+    if (!Array.isArray(records)) {
       return assessmentList.map((assessmentInput, index) => {
         const assessment = normalizeQualityAssessmentForExport(assessmentInput, index);
         return buildEvidenceTableRow({}, assessment, index);
       });
     }
 
+    // A partial N/A marker is not a review-wide decision. An explicit empty
+    // inclusion list must never export previously excluded appraisals.
+    const allNA = recordList.every((record, index) => assessmentsByRecordId.get(getAssessmentRecordId(record, index))?.grade_reviewer_id);
     return recordList.map((record, index) => {
       const recordId = getAssessmentRecordId(record, index);
       const assessment = assessmentsByRecordId.get(recordId)
         || normalizeQualityAssessmentForExport(createQualityAssessment(record, { recordId, fallbackIndex: index }), index);
-      return buildEvidenceTableRow(record, assessment, index);
+      return buildEvidenceTableRow(record, assessment, index, allNA);
     });
   }
 
-  function buildEvidenceTableRow(record, assessment, index) {
+  function buildEvidenceTableRow(record, assessment, index, allNA = false) {
     const source = record && typeof record === 'object' ? record : {};
     const normalizedAssessment = assessment || normalizeQualityAssessmentForExport({}, index);
     const recordId = normalizeStringValue(normalizedAssessment.record_id || getAssessmentRecordId(source, index));
@@ -750,13 +782,21 @@
       outcome: readEvidenceSourceField(source, ['outcome', 'Outcome', 'outcomes', 'primary_outcome', 'endpoint', 'PICOS_outcome']),
       effect_measure: readEvidenceSourceField(source, ['effect_measure', 'effectMeasure', 'measure', 'effect_size_type', 'statistic']),
       effect_estimate: readEvidenceSourceField(source, ['effect_estimate', 'effectEstimate', 'estimate', 'effect_size', 'result', 'results']),
-      quality_judgement: normalizeJudgement(normalizedAssessment.overall_judgement || normalizedAssessment.overallJudgement),
-      certainty_of_evidence: normalizeEvidenceLevel(
-        normalizedAssessment.certainty_of_evidence
-        || normalizedAssessment.certaintyOfEvidence
-        || normalizedAssessment.evidence_final
-        || normalizedAssessment.evidenceFinal
-      ),
+      quality_judgement: ['human', 'resolver'].includes(normalizedAssessment.appraisal_source)
+        && !['not_started', 'queued'].includes(normalizedAssessment.status)
+        ? normalizedAssessment.overall_judgement : 'not_assessed',
+      certainty_of_evidence: allNA ? 'not_applicable' : 'not_assessed',
+      design_candidate: normalizedAssessment.design_candidate,
+      design_source: normalizedAssessment.design_source,
+      appraisal_status: normalizedAssessment.status,
+      appraisal_source: normalizedAssessment.appraisal_source,
+      reviewer_id: normalizedAssessment.reviewer_id,
+      reported_judgement: normalizedAssessment.overall_judgement,
+      reported_certainty: normalizedAssessment.reported_certainty,
+      certainty_source: normalizedAssessment.certainty_source,
+      study_id: readEvidenceSourceField(source, ['study_id', 'studyId']),
+      report_id: readEvidenceSourceField(source, ['report_id', 'reportId']) || recordId,
+      grade_reviewer_id: allNA ? normalizedAssessment.grade_reviewer_id : '',
       notes: normalizeStringValue(normalizedAssessment.notes || source.notes || source.note || ''),
     };
   }
@@ -764,8 +804,16 @@
   function flattenGradeSummaryRows(records, assessments) {
     const evidenceRows = flattenEvidenceTableRows(records, assessments);
     const groups = new Map();
+    const reportClaims = new Map();
 
     evidenceRows.forEach((row) => {
+      // One report ID cannot identify two distinct retained records, even if
+      // both claim the same study or appear in different outcome groups.
+      const first = reportClaims.get(row.report_id);
+      if (!first) reportClaims.set(row.report_id, row);
+      else if (first.record_id !== row.record_id || first.study_id !== row.study_id) {
+        reportClaims.set(row.report_id, { ambiguous: true });
+      }
       const key = buildGradeSummaryGroupKey(row);
       if (!groups.has(key)) {
         groups.set(key, []);
@@ -773,37 +821,40 @@
       groups.get(key).push(row);
     });
 
-    return Array.from(groups.values()).map((rows) => buildGradeSummaryRow(rows));
+    return Array.from(groups.values()).map((rows) => buildGradeSummaryRow(rows, reportClaims));
   }
 
   function buildGradeSummaryGroupKey(row) {
-    return [
-      row && row.outcome,
-      row && row.population,
-      row && row.intervention,
-      row && row.comparison,
-    ].map((value) => normalizeText(value)).join('\u001f');
+    if (!row.outcome) return JSON.stringify(['missing_outcome', row.record_id]);
+    return JSON.stringify([row.outcome, row.population, row.intervention, row.comparison].map(normalizeText));
   }
 
-  function buildGradeSummaryRow(rows) {
+  function buildGradeSummaryRow(rows, reportClaims) {
     const list = Array.isArray(rows) ? rows : [];
     const first = list[0] || {};
+    const mapped = list.length > 0 && list.every((row) => row.study_id && !reportClaims.get(row.report_id)?.ambiguous);
+    const notApplicable = list.length > 0 && list.every((row) => row.certainty_of_evidence === 'not_applicable');
+    const requiresReview = list.some((row) => row.reported_certainty);
 
     return {
       outcome: normalizeStringValue(first.outcome),
       population: normalizeStringValue(first.population),
       intervention: normalizeStringValue(first.intervention),
       comparison: normalizeStringValue(first.comparison),
-      study_count: String(list.length),
+      study_count: mapped ? String(new Set(list.map((row) => row.study_id)).size) : '',
+      report_count: String(new Set(list.map((row) => row.record_id)).size),
+      study_count_status: mapped ? 'confirmed' : 'unconfirmed',
       record_ids: joinUniqueValues(list.map((row) => row.record_id)),
-      study_designs: joinUniqueValues(list.map((row) => row.study_design)),
+      study_designs: joinUniqueValues(list.map((row) => `${row.study_design} [${row.design_source}]`)),
       effect_summary: joinUniqueValues(list.map((row) => buildEffectSummaryCell(row))),
       quality_judgement_summary: summarizeQualityJudgements(list),
-      baseline_certainty: getLowestEvidenceLevel(list.map((row) => row.certainty_of_evidence)),
+      baseline_certainty: '',
       manual_grade_certainty: '',
-      grade_status: 'needs_confirmation',
+      grade_status: notApplicable ? 'not_applicable' : (requiresReview ? 'needs_confirmation' : 'not_assessed'),
+      grade_reviewer_id: notApplicable ? joinUniqueValues(list.map((row) => row.grade_reviewer_id)) : '',
       downgrade_reasons: '',
-      notes: 'Human GRADE confirmation required.',
+      notes: notApplicable ? 'Reviewer marked GRADE not applicable for this review.'
+        : 'Outcome-level GRADE requires separate human assessment. Report judgements and design hints are not grades.',
     };
   }
 
@@ -826,18 +877,6 @@
       .join('; ');
   }
 
-  function getLowestEvidenceLevel(values) {
-    const indexes = (Array.isArray(values) ? values : [])
-      .map((value) => EVIDENCE_ORDER.indexOf(normalizeEvidenceLevel(value)))
-      .filter((index) => index >= 0);
-
-    if (indexes.length === 0) {
-      return '';
-    }
-
-    return EVIDENCE_ORDER[Math.min.apply(null, indexes)];
-  }
-
   function joinUniqueValues(values) {
     const seen = new Set();
     const output = [];
@@ -853,21 +892,6 @@
     });
 
     return output.join('; ');
-  }
-
-  function buildSearchText(recordOrText) {
-    if (typeof recordOrText === 'string') {
-      return normalizeText(recordOrText);
-    }
-
-    const record = recordOrText || {};
-    return normalizeText([
-      getRecordTitle(record),
-      getRecordAbstract(record),
-      getRecordKeywords(record),
-      getRecordPublicationType(record),
-      getRecordStudyDesign(record),
-    ].filter(Boolean).join(' '));
   }
 
   function readRecordField(record, fields) {
@@ -940,12 +964,6 @@
       : '';
   }
 
-  function lowerEvidence(level, steps) {
-    const currentIndex = Math.max(EVIDENCE_ORDER.indexOf(level), 0);
-    const nextIndex = Math.max(currentIndex - steps, 0);
-    return EVIDENCE_ORDER[nextIndex];
-  }
-
   function pickFirstNonEmpty() {
     for (let index = 0; index < arguments.length; index += 1) {
       const candidate = arguments[index];
@@ -961,7 +979,10 @@
       return '';
     }
 
-    const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    // Protect exchange files, not the source record. Signed numbers are data.
+    if (typeof value === 'string' && /^[\s\u0000-\u001f\u200B-\u200D\uFEFF]*[=+@\-＝＋＠－]/u.test(text)
+        && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text.trim())) text = "'" + text;
     if (/[",\n\r]/.test(text)) {
       return `"${text.replace(/"/g, '""')}"`;
     }
@@ -990,6 +1011,8 @@
     getInitialEvidenceLevel,
     buildEvidenceAssessment,
     createQualityAssessment,
+    restoreQualityAssessment,
+    isGradeNotApplicable,
     summarizeQualityAssessments,
     flattenQualityAppraisalRows,
     serializeQualityAppraisalCsv,

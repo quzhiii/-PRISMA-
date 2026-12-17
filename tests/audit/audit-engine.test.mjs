@@ -358,7 +358,8 @@ test('calculates PRISMA counts from durable decisions and dedup events', () => {
   assert.equal(counts.titleAbstractExcluded, 1);
   assert.equal(counts.fullTextAssessed, 2);
   assert.equal(counts.fullTextExcluded, 1);
-  assert.equal(counts.studiesIncluded, 1);
+  assert.equal(counts.reportsIncluded, 1);
+  assert.equal(counts.studiesIncluded, null, 'a report is not a confirmed study');
 });
 
 test('normalizes legacy audit event names to the design contract while preserving count compatibility', () => {
@@ -603,19 +604,11 @@ test('PRISMA count replay uses resolver decision for resolved dual-review confli
       exclusionReason: 'wrong_outcome',
       conflictStatus: 'pending',
     }),
-    AuditEngine.createScreeningDecision({
-      recordId: 'record-Y',
-      stage: 'title_abstract',
-      reviewerId: 'resolver_1',
-      decision: 'exclude',
-      exclusionReason: 'wrong_outcome',
-      conflictStatus: 'resolved',
-      metadata: {
-        resolverAction: true,
-        finalDecision: true,
-      },
-    }),
   ];
+  const dual = requireFromRepo(path.join(repoRoot, 'literature-screening-v2.2/dual-review-engine.js'));
+  decisions.push(dual.createResolverScreeningDecision({
+    recordId: 'record-Y', stage: 'title_abstract', reviewerA: decisions[0], reviewerB: decisions[1],
+  }, { decision: 'exclude', exclusionReason: 'wrong_outcome' }));
 
   const counts = AuditEngine.calculatePrismaCountsFromDecisions(decisions, []);
   assert.equal(counts.titleAbstractIncluded, 0);
@@ -666,7 +659,8 @@ test('PRISMA count replay counts matching dual-review decisions once', () => {
 
   const counts = AuditEngine.calculatePrismaCountsFromDecisions(decisions, []);
   assert.equal(counts.fullTextIncluded, 1);
-  assert.equal(counts.studiesIncluded, 1);
+  assert.equal(counts.reportsIncluded, 1);
+  assert.equal(counts.studiesIncluded, null, 'a report is not a confirmed study');
 });
 
 test('PRISMA count replay handles decisions across multiple stages for the same record', () => {

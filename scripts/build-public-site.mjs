@@ -27,6 +27,7 @@ const publicFiles = [
   'literature-screening-v2.2/ai-provider-engine.js',
   'literature-screening-v2.2/app.js',
   'literature-screening-v2.2/audit-engine.js',
+  'literature-screening-v2.2/bibliography-codec.js',
   'literature-screening-v2.2/conservative-ai-engine.js',
   'literature-screening-v2.2/db-worker.js',
   'literature-screening-v2.2/dual-review-engine.js',

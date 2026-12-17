@@ -38,7 +38,7 @@
   const VALID_AI_DATA_BOUNDARIES = new Set(['local_only', 'hash_only', 'cloud_submitted']);
   const VALID_AI_SUGGESTION_MODES = new Set(['suggest_only', 'prioritise', 'uncertainty_flagging', 'report_helper']);
   const VALID_AI_HUMAN_ACTIONS = new Set(['accepted', 'rejected', 'edited', 'ignored', 'pending']);
-  const VALID_DECISIONS = new Set(['include', 'exclude', 'uncertain', 'pending']);
+  const VALID_DECISIONS = new Set(['include', 'exclude', 'not_retrieved', 'uncertain', 'pending']);
   const VALID_CONFLICT_STATUSES = new Set(['none', 'pending', 'resolved']);
   const VALID_QUALITY_APPRAISAL_STATUSES = new Set(['not_started', 'queued', 'in_progress', 'complete']);
   const VALID_FINAL_EXPORT_STATUSES = new Set(['not_exported', 'included', 'excluded', 'warning']);
@@ -106,7 +106,7 @@
 
   function utf8Bytes(value) {
     const text = String(value || '');
-    if (typeof TextEncoder === 'function') return Array.from(new TextEncoder().encode(text));
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(text);
     const encoded = unescape(encodeURIComponent(text));
     return Array.from(encoded, (character) => character.charCodeAt(0));
   }
@@ -377,7 +377,11 @@
       updatedAt: normalizeString(payload.updatedAt || payload.updated_at, timestamp),
       source: normalizeString(payload.source, 'human'),
       notes: normalizeString(payload.notes, ''),
-      metadata: normalizeObject(payload.metadata),
+      metadata: {
+        ...normalizeObject(payload.metadata),
+        ...((payload.study_id || payload.studyId) ? { studyId: payload.study_id || payload.studyId } : {}),
+        ...((payload.report_id || payload.reportId) ? { reportId: payload.report_id || payload.reportId } : {}),
+      },
       schemaVersion: normalizeString(payload.schemaVersion || payload.schema_version, AUDIT_SCHEMA_VERSION),
     };
   }
@@ -501,23 +505,172 @@
     };
   }
 
-  function calculatePrismaCountsFromDecisions(decisions, events) {
-    const latestDecisions = getCountableDecisions(decisions);
-    const titleAbstract = latestDecisions.filter((decision) => decision.stage === 'title_abstract');
-    const fullText = latestDecisions.filter((decision) => decision.stage === 'full_text');
-    const eventList = Array.isArray(events) ? events : [];
+  // Accidental drift check, not a signature or proof of authorship. Hash the
+  // source row as serialized in the backup, independent of column order.
+  const sourceDigests = new WeakMap();
+  function sourceRecordDigest(record) {
+    if (!record || typeof record!=='object' || Array.isArray(record)) return '';
+    const source=JSON.stringify(record);
+    const known=sourceDigests.get(record);
+    if (known?.source===source) return known.digest;
+    const digest=sha256Digest(stableStringify(JSON.parse(source)));
+    sourceDigests.set(record,{source,digest});
+    return digest;
+  }
 
-    return {
-      recordsImported: countUniqueEvents(eventList, 'record_imported'),
-      duplicatesRemoved: countUniqueEvents(eventList, 'hard_duplicate_removed'),
-      titleAbstractIncluded: countDecisions(titleAbstract, 'include'),
-      titleAbstractExcluded: countDecisions(titleAbstract, 'exclude'),
-      titleAbstractUncertain: countDecisions(titleAbstract, 'uncertain'),
-      fullTextAssessed: fullText.filter((decision) => decision.decision !== 'pending').length,
-      fullTextIncluded: countDecisions(fullText, 'include'),
-      fullTextExcluded: countDecisions(fullText, 'exclude'),
-      studiesIncluded: countDecisions(fullText, 'include'),
+  // PRISMA flow is a snapshot projection, not a sum of historical events.
+  // Current intake owns the denominator; decisions can change a route, never
+  // invent a record. Re-running or restoring a rule set must not double count.
+  function projectPrismaFlow(decisions, events, options = {}) {
+    const inProject = entry => !options.projectId || !(entry?.projectId || entry?.project_id)
+      || (entry.projectId || entry.project_id) === options.projectId;
+    const list = normalizeArray(decisions).filter(inProject).map(entry => {
+      const studyId = entry?.studyId || entry?.study_id;
+      const reportId = entry?.reportId || entry?.report_id;
+      return studyId || reportId
+        ? { ...entry, metadata: { ...entry.metadata, studyId, reportId } } : entry;
+    });
+    const current = getCountableDecisions(list, options);
+    const ta = new Map(), ft = new Map();
+    for (const d of current) {
+      if (d.stage === 'title_abstract') ta.set(d.recordId, d);
+      if (d.stage === 'full_text' && !isRuleDecision(d)) ft.set(d.recordId, d);
+    }
+    const key = row => String(row?.record_id || row?.recordId || row?.id || row?._engine_record_id || '').trim();
+    const own = (obj, field) => obj != null && Object.hasOwn(obj,field);
+    const mappedStudy = (id,record,decision) => normalizeString(own(options.studyMappings,id)
+      ? options.studyMappings[id]
+      : record.study_id || record.studyId || decision?.metadata?.studyId || decision?.metadata?.study_id, '');
+    const issues = normalizeArray(options.sourceIssues).slice();
+    const sourceMismatch = issues.length>0;
+    const studySummary = included => {
+      const mapped = included.filter(row => row.studyId);
+      const confirmed = mapped.length === included.length && !issues.length;
+      return {
+        reportsIncluded: included.length,
+        reportsMapped: mapped.length,
+        reportsUnmapped: included.length - mapped.length,
+        studiesIncluded: confirmed ? new Set(mapped.map(row=>row.studyId)).size : null,
+        studyCountStatus: confirmed ? 'confirmed' : 'unconfirmed',
+      };
     };
+
+    // Legacy decision exports lack a complete intake snapshot. Preserve the
+    // observed counts; do not synthesize a flow, source route, or study ID.
+    if (!Array.isArray(options.intakeRecords)) {
+      const eventList = normalizeArray(events).filter(inProject);
+      const titles = Array.from(ta.values()), reports = Array.from(ft.values());
+      const included = reports.filter(d=>d.decision==='include')
+        .map(d=>({studyId:mappedStudy(d.recordId,{},d)}));
+      const counts = {
+        recordsImported: countUniqueEvents(eventList, 'record_imported'),
+        duplicatesRemoved: countUniqueEvents(eventList, 'hard_duplicate_removed'),
+        titleAbstractIncluded: countDecisions(titles, 'include'),
+        titleAbstractExcluded: countDecisions(titles, 'exclude'),
+        titleAbstractUncertain: countDecisions(titles, 'uncertain'),
+        fullTextAssessed: reports.filter(d=>['include','exclude','uncertain'].includes(d.decision)).length,
+        fullTextIncluded: included.length,
+        fullTextExcluded: countDecisions(reports, 'exclude'),
+        reportsNotRetrieved: countDecisions(reports, 'not_retrieved'),
+        ...studySummary(included),
+      };
+      return { counts, ledger: [], equations: [], reconciled: false, issues: ['intake_snapshot_unavailable'] };
+    }
+
+    const duplicates = new Map(normalizeArray(options.duplicates).map(row=>[key(row),row]));
+    const pending = new Map(normalizeArray(options.pending).map(row=>[key(row),row]));
+    const records = options.intakeRecords;
+    const ids = new Set(records.map(key));
+    if (ids.has('') || ids.size !== records.length) issues.push('ambiguous_record_id');
+    if (Array.from(duplicates.keys()).some(id=>!ids.has(id))) issues.push('unknown_duplicate_record');
+    const ledger = records.map((record,index)=>{
+      const recordId = key(record);
+      const title = ta.get(recordId), report = ft.get(recordId);
+      const rawRoute = normalizeString(record.acquisition_route || record.acquisitionRoute, '').toLowerCase();
+      const acquisitionRoute = ['database','register','other'].includes(rawRoute) ? rawRoute : 'unspecified';
+      const row = {
+        recordId, intakeIndex:index, acquisitionRoute,
+        sourceFile: normalizeString(record._sourceFile || record.source_file || record._source_file, ''),
+        sourceDatabase: normalizeString(record.source_database || record.database, ''),
+        reportId:'', studyId:'', retainedRecordId:'',
+        titleDecisionId:'', decisionId:'', decisionSource:'', reason:'',
+        ruleRecommendation:record._rule_action || '', ruleReason:record._rule_reason || '',
+      };
+      function at(disposition,reason,d) {
+        return { ...row, disposition, reason:reason || '',
+          decisionId:d?.decisionId || '', decisionSource:d?.source || '' };
+      }
+      if (sourceMismatch) return at('metadata_pending','source_inventory_mismatch');
+      const dup = duplicates.get(recordId);
+      if (dup) {
+        row.retainedRecordId = normalizeString(dup._retained_record_id || dup.retainedRecordId,'');
+        if (!ids.has(row.retainedRecordId) || duplicates.has(row.retainedRecordId)) issues.push('invalid_duplicate_target:'+recordId);
+        return at('duplicate',dup._dedup_reason_code || 'duplicate',{source:dup._manual_duplicate ? 'human' : 'system'});
+      }
+      const ruleOnly = title && isRuleDecision(title);
+      if (ruleOnly && title.decision==='exclude' && title.metadata?.automationExcluded===true) {
+        return at('automation_excluded',title.metadata.originalReason || title.exclusionReason || 'rule',title);
+      }
+      if (!title || ruleOnly || !['include','exclude'].includes(title.decision)) {
+        const held = pending.get(recordId);
+        if (held) return at('metadata_pending',held._pending_reason || 'missing_metadata',title);
+        return at('title_pending',title?.decision==='uncertain' ? 'uncertain' : 'needs_human_review',title);
+      }
+      row.titleDecisionId=title.decisionId || '';
+      if (title.decision==='exclude') {
+        return at('title_excluded',title.metadata?.originalReason || title.exclusionReason || 'other',title);
+      }
+      row.reportId = normalizeString(own(options.reportMappings,recordId) ? options.reportMappings[recordId] : record.report_id || record.reportId || report?.metadata?.reportId, '') || recordId;
+      if (!report || !['include','exclude','not_retrieved'].includes(report.decision)) {
+        return at('fulltext_pending',report?.decision==='uncertain' ? 'uncertain' : 'awaiting_retrieval_or_review',report);
+      }
+      if (report.decision==='not_retrieved') return at('not_retrieved','not_retrieved',report);
+      if (report.decision==='exclude') return at('fulltext_excluded',report.metadata?.originalReason || report.exclusionReason || 'other',report);
+      row.studyId=mappedStudy(recordId,record,report);
+      return at('included','',report);
+    });
+
+    const sought = ledger.filter(row=>row.reportId);
+    if (new Set(sought.map(row=>row.reportId)).size !== sought.length) issues.push('ambiguous_report_id');
+    const n = disposition => ledger.filter(row=>row.disposition===disposition).length;
+    const route = value => ledger.filter(row=>row.acquisitionRoute===value).length;
+    const counts = {
+      recordsImported: records.length,
+      identifiedDatabase: route('database'), identifiedRegister: route('register'),
+      identifiedOther: route('other'), identifiedUnspecified: route('unspecified'),
+      duplicatesRemoved: n('duplicate'),
+      candidatesPending: normalizeArray(options.candidateDuplicates).filter(pair =>
+        !duplicates.has(key(pair.leftRecord)) && !duplicates.has(key(pair.rightRecord)) && pair.review_decision!=='not_duplicate').length,
+      recordsAfterDeduplication: ledger.filter(row=>row.disposition!=='duplicate').length,
+      metadataPending: n('metadata_pending'),
+      automationExcluded: n('automation_excluded'),
+      pendingTitleAbstract: n('title_pending'),
+      titleAbstractUncertain: ledger.filter(row=>row.disposition==='title_pending' && row.reason==='uncertain').length,
+      titleAbstractScreened: ledger.filter(row=>row.disposition==='title_excluded' || row.reportId).length,
+      titleAbstractIncluded: sought.length, titleAbstractExcluded: n('title_excluded'),
+      reportsSought: sought.length, reportsNotRetrieved: n('not_retrieved'),
+      pendingFullTextReview: n('fulltext_pending'),
+      fullTextAssessed: sought.filter(row=>['included','fulltext_excluded'].includes(row.disposition)).length,
+      fullTextExcluded: n('fulltext_excluded'), fullTextIncluded: n('included'),
+      ...studySummary(ledger.filter(row=>row.disposition==='included')),
+    };
+    const equations = [
+      ['identification','recordsImported','identifiedDatabase','identifiedRegister','identifiedOther','identifiedUnspecified'],
+      ['deduplication','recordsImported','duplicatesRemoved','recordsAfterDeduplication'],
+      ['eligibility','recordsAfterDeduplication','metadataPending','automationExcluded','pendingTitleAbstract','titleAbstractScreened'],
+      ['title_abstract','titleAbstractScreened','titleAbstractExcluded','reportsSought'],
+      ['retrieval','reportsSought','reportsNotRetrieved','pendingFullTextReview','fullTextAssessed'],
+      ['assessment','fullTextAssessed','fullTextExcluded','reportsIncluded'],
+      ['mapping','reportsIncluded','reportsMapped','reportsUnmapped'],
+    ].map(([stage,denominator,...parts])=>{
+      const input = counts[denominator], output = parts.reduce((sum,part)=>sum+counts[part],0);
+      return { stage, denominator, parts, input, output, balanced:input===output };
+    });
+    return { counts, ledger, equations, issues, reconciled:issues.length===0 && equations.every(e=>e.balanced) };
+  }
+
+  function calculatePrismaCountsFromDecisions(decisions, events, options = {}) {
+    return projectPrismaFlow(decisions, events, options).counts;
   }
 
   function getLatestDecisions(decisions) {
@@ -537,79 +690,16 @@
     return Array.from(byKey.values());
   }
 
-  function getCountableDecisions(decisions) {
-    const latestDecisions = getLatestDecisions(decisions);
-    const grouped = new Map();
-
-    latestDecisions.forEach((decision) => {
-      const key = `${decision.recordId}::${decision.stage}`;
-      if (!grouped.has(key)) grouped.set(key, []);
-      grouped.get(key).push(decision);
+  function getCountableDecisions(decisions, options = {}) {
+    // audit-engine.js loads before dual-review-engine.js in the browser.
+    const engine = typeof module === 'object' && module.exports && typeof require === 'function'
+      ? require('./dual-review-engine.js') : globalThis.DualReviewEngine;
+    if (!engine?.deriveScreeningStates) throw new Error('Review decision engine is unavailable.');
+    return engine.deriveScreeningStates(decisions, [], options).flatMap(state => {
+      if (state.effectiveDecision) return [state.effectiveDecision];
+      // A single uncertain review is an assessment, never an inclusion.
+      return state.singleDecision?.decision === 'uncertain' ? [state.singleDecision] : [];
     });
-
-    const countable = [];
-    grouped.forEach((group) => {
-      const resolverDecision = group
-        .filter(isResolverDecision)
-        .sort(compareDecisionTime)
-        .pop();
-
-      if (resolverDecision) {
-        countable.push(resolverDecision);
-        return;
-      }
-
-      const humanReviewerDecisions = group.filter((decision) => !isResolverDecision(decision));
-      const reviewerA = pickReviewerSlotDecision(humanReviewerDecisions, 'A');
-      const reviewerB = pickReviewerSlotDecision(humanReviewerDecisions, 'B');
-
-      if (reviewerA && reviewerB) {
-        if (getDecisionSignature(reviewerA) === getDecisionSignature(reviewerB)) {
-          countable.push(compareDecisionTime(reviewerA, reviewerB) >= 0 ? reviewerA : reviewerB);
-        }
-        return;
-      }
-
-      const manualDecision = humanReviewerDecisions
-        .filter((decision) => !isRuleDecision(decision))
-        .sort(compareDecisionTime)
-        .pop();
-      if (manualDecision) {
-        countable.push(manualDecision);
-        return;
-      }
-
-      const ruleDecision = humanReviewerDecisions
-        .filter(isRuleDecision)
-        .sort(compareDecisionTime)
-        .pop();
-      if (ruleDecision) {
-        countable.push(ruleDecision);
-      }
-    });
-
-    return countable;
-  }
-
-  function pickReviewerSlotDecision(decisions, slot) {
-    return (Array.isArray(decisions) ? decisions : [])
-      .filter((decision) => getDecisionReviewerSlot(decision.reviewerId) === slot)
-      .sort(compareDecisionTime)
-      .pop() || null;
-  }
-
-  function getDecisionReviewerSlot(reviewerId) {
-    const normalized = normalizeString(reviewerId, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (['reviewera', 'reviewer1', 'a', 'primary', 'main', 'reviewermain'].includes(normalized)) return 'A';
-    if (['reviewerb', 'reviewer2', 'b', 'secondary', 'deputy', 'reviewersecondary'].includes(normalized)) return 'B';
-    return '';
-  }
-
-  function getDecisionSignature(decisionInput) {
-    const decision = createScreeningDecision(decisionInput);
-    return decision.decision === 'exclude'
-      ? `${decision.decision}:${decision.exclusionReason || 'other'}`
-      : decision.decision;
   }
 
   function isRuleDecision(decisionInput) {
@@ -838,7 +928,9 @@
     return `${list.map((event) => JSON.stringify(toExportAuditEvent(event))).join('\n')}\n`;
   }
 
-  function serializeScreeningDecisionsCsv(decisions) {
+  // decision_status is scoped to a reviewer, not a claim of final inclusion.
+  // Project backup/events retain earlier edits that no longer have a row here.
+  function serializeScreeningDecisionsCsv(decisions, options = {}) {
     const fields = [
       'decision_id',
       'project_id',
@@ -857,26 +949,62 @@
       'ai_output_summary',
       'final_export_status',
       'updated_at',
+      'decision_source',
+      'source_detail',
+      'source_id',
+      'recorded_decision',
+      'decision_status',
+      'revision',
+      'review_status',
+      'effective_decision_id',
+      'original_reason',
     ];
 
-    const rows = (Array.isArray(decisions) ? decisions : []).map((decision) => {
-      const normalized = toExportScreeningDecision(decision);
+    const list = Array.isArray(decisions) ? decisions : [];
+    const engine = typeof module === 'object' && module.exports && typeof require === 'function'
+      ? require('./dual-review-engine.js') : globalThis.DualReviewEngine;
+    const key = d => JSON.stringify([d.projectId || options.projectId || '', d.recordId, d.stage]);
+    const version = d => JSON.stringify([key(d), d.reviewerId, d.decisionId, d.updatedAt, d.metadata?.revision ?? 0, d.decision]);
+    const current = new Set((engine?.getLatestScreeningDecisions?.(list) || getLatestDecisions(list)).map(version));
+    const states = new Map((engine?.deriveScreeningStates?.(list, [], options) || []).map(state => [key(state), state]));
+    const rows = list.map((raw) => {
+      const decision = createScreeningDecision(raw);
+      // Do not invent missing identity or times when exporting legacy rows.
+      decision.decisionId = normalizeString(raw?.decisionId || raw?.decision_id, '');
+      decision.updatedAt = normalizeString(raw?.updatedAt || raw?.updated_at || raw?.decidedAt || raw?.decided_at, '');
+      const state = states.get(key(decision));
+      const normalized = toExportScreeningDecision(decision, raw?.source);
+      const currentVersion = current.has(version(decision));
+      const staleResolver = normalized.decision_source === 'resolver' && state
+        && (!state.resolverDecision || version(state.resolverDecision) !== version(decision));
+      normalized.decision_status = !decision.decisionId || !decision.updatedAt ? 'unverified'
+        : !currentVersion || staleResolver ? 'historical' : 'current';
+      // A rule-only suggestion is not a submitted title review. Only explicit
+      // automation exclusions can be counted without a human in the intake ledger.
+      const effective = state?.effectiveDecision;
+      const suggestionOnly = Array.isArray(options.intakeRecords) && effective && isRuleDecision(effective)
+        && !(effective.decision === 'exclude' && effective.metadata?.automationExcluded === true);
+      normalized.review_status = suggestionOnly ? 'recommendation_only' : state?.status || '';
+      normalized.effective_decision_id = suggestionOnly ? '' : effective?.decisionId || '';
       return fields.map((field) => csvCell(normalized[field])).join(',');
     });
 
     return [fields.join(','), ...rows].join('\n');
   }
 
-  function serializeExclusionReasonsCsv(decisions, taxonomy) {
+  function serializeExclusionReasonsCsv(decisions, taxonomy, ledger, options = {}) {
     const reasons = Array.isArray(taxonomy) && taxonomy.length > 0 ? taxonomy : EXCLUSION_REASONS;
-    const counts = {};
+    const counts = Object.create(null);
 
     reasons.forEach((reason) => {
       counts[reason] = 0;
     });
 
-    (Array.isArray(decisions) ? decisions : []).forEach((entry) => {
-      const decision = createScreeningDecision(entry);
+    const excluded = Array.isArray(ledger)
+      ? ledger.filter(row => ['title_excluded', 'fulltext_excluded', 'automation_excluded'].includes(row.disposition))
+        .map(row => ({ decision: 'exclude', exclusionReason: row.reason }))
+      : getCountableDecisions(decisions, options);
+    excluded.forEach((decision) => {
       if (decision.decision !== 'exclude') {
         return;
       }
@@ -1115,8 +1243,12 @@
     };
   }
 
-  function toExportScreeningDecision(decisionInput) {
-    const decision = createScreeningDecision(decisionInput);
+  function toExportScreeningDecision(decision, sourceInput) {
+    const source = normalizeString(sourceInput, '').toLowerCase();
+    const origin = isRuleDecision(decision) ? 'rule'
+      : ['ai', 'model', 'ai_suggestion'].includes(source) ? 'ai'
+      : source === 'resolver' || isResolverDecision(decision) ? 'resolver'
+      : ['human', 'human_ai_confirmation'].includes(source) ? 'human' : 'unknown';
     return {
       decision_id: decision.decisionId,
       project_id: decision.projectId,
@@ -1124,7 +1256,14 @@
       source_file: decision.sourceFile,
       source_database: decision.sourceDatabase,
       screening_stage: decision.stage,
-      human_decision: decision.decision,
+      human_decision: origin === 'human' ? decision.decision : '',
+      decision_source: origin,
+      source_detail: source,
+      source_id: decision.metadata?.aiSuggestionId || decision.metadata?.ruleId
+        || decision.metadata?.conflictId || decision.reviewerId,
+      recorded_decision: decision.decision,
+      revision: decision.metadata?.revision ?? '',
+      original_reason: decision.metadata?.originalReason || decision.metadata?.originalExclusionReason || '',
       exclusion_reason: decision.exclusionReason,
       reviewer_id: decision.reviewerId,
       conflict_status: decision.conflictStatus,
@@ -1226,12 +1365,14 @@
     return `${list.map((event) => JSON.stringify(toExportAiSuggestionEvent(event))).join('\n')}\n`;
   }
 
-  function buildPrismaCountsJson(decisions, events) {
+  function buildPrismaCountsJson(decisions, events, options = {}) {
     return {
       schemaVersion: AUDIT_SCHEMA_VERSION,
       generatedAt: nowIso(),
       source: 'screening_decisions_and_audit_events',
-      counts: calculatePrismaCountsFromDecisions(decisions, events),
+      denominator: Array.isArray(options.intakeRecords) ? 'parsed_intake_records' : 'legacy_aggregate_only',
+      reviewMode: {titleAbstract:options.titleAbstractReviewMode || 'single',fullText:options.reviewMode || 'not_declared'},
+      ...projectPrismaFlow(decisions, events, options),
     };
   }
 
@@ -1304,18 +1445,15 @@
     const exportGate = normalizeObject(summary.exportGate);
     const unresolvedConflictCount = normalizeNumber(exportGate.unresolvedConflictCount, 0);
 
+    const pairedDecisionCount = normalizeNumber(
+      agreementMetrics.pairedDecisionCount !== undefined ? agreementMetrics.pairedDecisionCount : agreementMetrics.pairCount, 0
+    );
+    const observed = agreementMetrics.percentAgreement !== undefined ? agreementMetrics.percentAgreement : agreementMetrics.observedAgreement;
+    const kappa = agreementMetrics.cohensKappa !== undefined ? agreementMetrics.cohensKappa : agreementMetrics.kappa;
     return {
-      pairedDecisionCount: normalizeNumber(
-        agreementMetrics.pairedDecisionCount !== undefined ? agreementMetrics.pairedDecisionCount : agreementMetrics.pairCount,
-        0
-      ),
-      percentAgreement: formatDefensePercent(
-        agreementMetrics.percentAgreement !== undefined ? agreementMetrics.percentAgreement : agreementMetrics.observedAgreement
-      ),
-      cohensKappa: normalizeNumber(
-        agreementMetrics.cohensKappa !== undefined ? agreementMetrics.cohensKappa : agreementMetrics.kappa,
-        0
-      ),
+      pairedDecisionCount,
+      percentAgreement: pairedDecisionCount > 0 && observed != null ? formatDefensePercent(observed) : null,
+      cohensKappa: pairedDecisionCount > 0 && kappa != null ? normalizeNumber(kappa, null) : null,
       unresolvedConflictCount,
       unresolvedScreeningConflictCount: normalizeNumber(exportGate.unresolvedScreeningConflictCount, 0),
       unresolvedQualityConflictCount: normalizeNumber(exportGate.unresolvedQualityConflictCount, 0),
@@ -1343,7 +1481,7 @@
   function buildDefenseReadyAuditPackMarkdown(manifestInput, events, decisions, options = {}) {
     const manifest = createProjectManifest(manifestInput);
     const eventSummary = summarizeAuditEvents(events);
-    const counts = calculatePrismaCountsFromDecisions(decisions, events);
+    const counts = calculatePrismaCountsFromDecisions(decisions, events, options);
     const language = normalizeString(options.language || options.lang, 'en').toLowerCase() === 'zh' ? 'zh' : 'en';
     const isZh = language === 'zh';
     const dualReviewSummary = summarizeDefenseDualReview(options.dualReviewSummary || options.dual_review_summary);
@@ -1363,7 +1501,11 @@
       fullTextAssessed: '全文评估数',
       fullTextIncluded: '全文纳入数',
       fullTextExcluded: '全文排除数',
-      studiesIncluded: '最终纳入研究数',
+      studiesIncluded: '最终纳入研究数（须确认映射）', candidatesPending:'疑似重复待核（对）',
+      reportsIncluded: '纳入报告数', reportsMapped: '已映射的报告数', reportsUnmapped: '未映射的报告数',
+      metadataPending: '元数据待核', automationExcluded: '自动化明确移除', pendingTitleAbstract: '题摘待审',
+      reportsSought: '请求全文', reportsNotRetrieved: '全文未获取', studyCountStatus: '研究计数状态',
+      identifiedDatabase: '数据库', identifiedRegister: '注册平台', identifiedOther: '其他途径', identifiedUnspecified: '途径未登记',
       pendingFullTextReview: '待全文复核数',
     };
     const warningTypeLabelsZh = {
@@ -1372,7 +1514,7 @@
       source_mapping_incomplete: '来源映射不完整',
     };
     const countRows = Object.keys(counts)
-      .map((key) => `| ${isZh ? (countLabelsZh[key] || key) : key} | ${counts[key]} |`)
+      .map((key) => `| ${isZh ? (countLabelsZh[key] || key) : key} | ${counts[key] ?? (isZh ? '未确认' : 'unconfirmed')} |`)
       .join('\n');
     const bySourceDatabaseLines = Object.keys(sourceReliabilitySummary.bySourceDatabase || {}).length > 0
       ? Object.keys(sourceReliabilitySummary.bySourceDatabase)
@@ -1411,8 +1553,8 @@
         '## 双人复核解决摘要',
         '',
         `已配对决定：${dualReviewSummary.pairedDecisionCount}`,
-        `一致率：${dualReviewSummary.percentAgreement}`,
-        `Cohen\'s kappa：${dualReviewSummary.cohensKappa}`,
+        `一致率：${dualReviewSummary.percentAgreement ?? '未计算'}`,
+        `Cohen\'s kappa：${dualReviewSummary.cohensKappa ?? '未计算'}`,
         `未解决冲突：${dualReviewSummary.unresolvedConflictCount}`,
         `未解决筛选冲突：${dualReviewSummary.unresolvedScreeningConflictCount}`,
         `未解决质量冲突：${dualReviewSummary.unresolvedQualityConflictCount}`,
@@ -1483,8 +1625,8 @@
       '## Dual-review Resolution Summary',
       '',
       `Paired decisions: ${dualReviewSummary.pairedDecisionCount}`,
-      `Percent agreement: ${dualReviewSummary.percentAgreement}`,
-      `Cohen\'s kappa: ${dualReviewSummary.cohensKappa}`,
+      `Percent agreement: ${dualReviewSummary.percentAgreement ?? 'not calculated'}`,
+      `Cohen\'s kappa: ${dualReviewSummary.cohensKappa ?? 'not calculated'}`,
       `Unresolved conflicts: ${dualReviewSummary.unresolvedConflictCount}`,
       `Unresolved screening conflicts: ${dualReviewSummary.unresolvedScreeningConflictCount}`,
       `Unresolved quality conflicts: ${dualReviewSummary.unresolvedQualityConflictCount}`,
@@ -1784,7 +1926,7 @@
   function buildAuditSummaryMarkdown(manifestInput, events, decisions, options = {}) {
     const manifest = createProjectManifest(manifestInput);
     const eventSummary = summarizeAuditEvents(events);
-    const counts = calculatePrismaCountsFromDecisions(decisions, events);
+    const counts = calculatePrismaCountsFromDecisions(decisions, events, options);
     const queueSummary = summarizeV26AdvisoryQueue(options.aiSuggestionEvents || options.ai_suggestion_events || []);
     const language = normalizeString(options.language || options.lang, 'en').toLowerCase() === 'zh' ? 'zh' : 'en';
     const isZh = language === 'zh';
@@ -1800,11 +1942,15 @@
       titleAbstractExcluded: '标题/摘要排除数',
       fullTextAssessed: '全文评估数',
       fullTextExcluded: '全文排除数',
-      studiesIncluded: '最终纳入研究数',
+      studiesIncluded: '最终纳入研究数（须确认映射）', candidatesPending:'疑似重复待核（对）',
+      reportsIncluded: '纳入报告数', reportsMapped: '已映射的报告数', reportsUnmapped: '未映射的报告数',
+      metadataPending: '元数据待核', automationExcluded: '自动化明确移除', pendingTitleAbstract: '题摘待审',
+      reportsSought: '请求全文', reportsNotRetrieved: '全文未获取', studyCountStatus: '研究计数状态',
+      identifiedDatabase: '数据库', identifiedRegister: '注册平台', identifiedOther: '其他途径', identifiedUnspecified: '途径未登记',
       pendingFullTextReview: '待全文复核数',
     };
     const countRows = Object.keys(counts)
-      .map((key) => `| ${isZh ? (countLabelsZh[key] || key) : key} | ${counts[key]} |`)
+      .map((key) => `| ${isZh ? (countLabelsZh[key] || key) : key} | ${counts[key] ?? (isZh ? '未确认' : 'unconfirmed')} |`)
       .join('\n');
 
     if (isZh) {
@@ -1879,7 +2025,11 @@
       return '';
     }
 
-    const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    if (typeof value === 'string' && /^[\s\u0000-\u001f\u200B-\u200D\uFEFF]*[=+@\-＝＋＠－]/u.test(text)
+      && !/^[+-](?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+      text = "'" + text;
+    }
     if (/[",\n\r]/.test(text)) {
       return `"${text.replace(/"/g, '""')}"`;
     }
@@ -1897,12 +2047,14 @@
     createAiSuggestionEvent,
     appendAiSuggestionEvent,
     createProjectManifest,
+    sourceRecordDigest,
     createAuditEvent,
     appendAuditEvent,
     getAuditTrail,
     createScreeningDecision,
     updateScreeningDecision,
     calculatePrismaCountsFromDecisions,
+    getCountableDecisions,
     summarizeAuditEvents,
     summarizeAiSuggestions,
     summarizeV26AdvisoryQueue,

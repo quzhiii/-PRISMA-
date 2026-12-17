@@ -16,7 +16,7 @@ test('keeps reviewer A and reviewer B full-text decisions isolated', () => {
       recordId: 'record-1',
       stage: 'full_text',
       reviewerId: 'reviewer_A',
-      selection: '',
+      selection: '__include__',
       updatedAt: '2026-05-11T01:00:00.000Z',
     }),
     DualReviewEngine.createReviewerDecision({
@@ -41,7 +41,7 @@ test('builds screening conflict queue and resolver audit event', () => {
       recordId: 'record-1',
       stage: 'full_text',
       reviewerId: 'reviewer_A',
-      selection: '',
+      selection: '__include__',
     }),
     DualReviewEngine.createReviewerDecision({
       recordId: 'record-1',
@@ -333,7 +333,10 @@ test('P1: reopens screening conflict when reviewer edits after resolution', () =
       exclusionReason: 'wrong_population',
       updatedAt: '2026-06-02T01:01:00.000Z',
     }),
-    DualReviewEngine.createResolverScreeningDecision({
+  ];
+  decisions.push(DualReviewEngine.createResolverScreeningDecision({
+      reviewerA: decisions[0],
+      reviewerB: decisions[1],
       conflictId: 'conflict-full_text-reopen-1',
       recordId: 'reopen-1',
       stage: 'full_text',
@@ -341,8 +344,7 @@ test('P1: reopens screening conflict when reviewer edits after resolution', () =
       resolverId: 'resolver_1',
       decision: 'include',
       updatedAt: '2026-06-02T02:00:00.000Z',
-    }),
-  ];
+    }));
   const records = [{ id: 'reopen-1', title: 'Reopen test' }];
   const resolvedConflicts = DualReviewEngine.buildScreeningConflictQueue(decisions, records);
   assert.equal(resolvedConflicts.length, 1);

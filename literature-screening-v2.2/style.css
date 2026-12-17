@@ -2877,6 +2877,32 @@ summary::-webkit-details-marker {
 		display: none;
 	}
 
+	/* A sticky six-row step strip can cover the active form on narrow screens. */
+	.workspace-steps {
+		position: static;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 8px;
+		padding: 10px;
+	}
+
+	.workspace-steps .step {
+		min-height: 44px;
+		gap: 6px;
+		padding: 6px;
+		border-radius: 14px;
+	}
+
+	.workspace-steps .step-circle {
+		width: 28px;
+		height: 28px;
+		flex-basis: 28px;
+	}
+
+	.workspace-steps .step-label {
+		font-size: 14px;
+		white-space: normal;
+	}
+
 	.ai-readiness-steps,
 	.ai-suggestion-edit-grid {
 		grid-template-columns: 1fr;
@@ -2909,6 +2935,27 @@ summary::-webkit-details-marker {
 
 	.ai-suggestion-actions {
 		justify-content: flex-start;
+	}
+}
+
+@media (max-width: 768px) {
+	.app-container > .site-nav {
+		position: static;
+	}
+
+	.workspace-steps {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	/* Let long template IDs and export filenames wrap inside their panels. */
+	.quality-assessment-card,
+	.export-files-panel details > table {
+		overflow-wrap: anywhere;
+	}
+
+	.quality-assessment-card select {
+		min-width: 0;
+		max-width: 100%;
 	}
 }
 

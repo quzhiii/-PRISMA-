@@ -13,6 +13,8 @@
   const PACKAGE_SCHEMA = 'project_package.v1.local';
   const PRODUCER = 'PRISMA Workbench';
   const CURRENT_RELEASE = '2.5-dual-review-release';
+  // Format/provenance marker, not a signature or a guarantee that old source text was intact.
+  const INTEGRITY_REVISION = 'M1-review-v1';
   const SUPPORTED_RELEASES = new Set([
     CURRENT_RELEASE,
     '2.3-prisma-traice-release',
@@ -39,6 +41,7 @@
     'auditEvents',
     'screeningDecisions',
     'aiSuggestionEvents',
+    'legacyReviewArchive',
     'projectHistory',
     'appliedReviewerBundleIds',
     'dualReviewResults',
@@ -129,6 +132,7 @@
       packageSchema: normalizeString(source.packageSchema) || undefined,
       producer: normalizeString(source.producer) || undefined,
       producerVersion: normalizeString(source.producerVersion) || undefined,
+      integrityRevision: normalizeString(source.integrityRevision) || undefined,
       version: normalizeString(source.version),
       timestamp: normalizeString(source.timestamp),
       projectId: normalizeString(source.projectId || source.currentProjectId || source.id),
@@ -178,6 +182,7 @@
       packageSchema: PACKAGE_SCHEMA,
       producer: PRODUCER,
       producerVersion: CURRENT_RELEASE,
+      integrityRevision: INTEGRITY_REVISION,
       version: CURRENT_RELEASE,
       timestamp: normalizeString(options.timestamp) || normalized.timestamp || new Date().toISOString(),
     };
@@ -238,10 +243,15 @@
         !isPlainObject(results.counts) ||
         !Array.isArray(results.included) ||
         !Array.isArray(results.excluded) ||
+        ['intakeRecords', 'fulltextRecords'].some(field => results[field] !== undefined &&
+          (!Array.isArray(results[field]) || results[field].some(entry => !isPlainObject(entry)))) ||
+        // A Seed contains an assigned queue, never the owner's keyed intake.
+        (results.reviewerSeedSlot != null && (!['A', 'B'].includes(results.reviewerSeedSlot) ||
+          results.intakeRecords !== undefined)) ||
         results.included.some((entry) => !isPlainObject(entry)) ||
         results.excluded.some((entry) => !isPlainObject(entry))
       ) {
-        errors.push(issue('invalid_screening_results', 'Screening results must contain counts, included records, and excluded records.'));
+        errors.push(issue('invalid_screening_results', 'Check the screening counts, record lists and reviewer assignment.'));
       }
     }
     if (value.columnMapping !== undefined && !isPlainObject(value.columnMapping)) {
@@ -263,6 +273,9 @@
     }
     if (value.projectManifest !== undefined && value.projectManifest !== null && !isPlainObject(value.projectManifest)) {
       errors.push(issue('invalid_project_manifest', 'Project manifest must be a JSON object or null.'));
+    }
+    if (value.legacyReviewArchive != null && !isPlainObject(value.legacyReviewArchive)) {
+      errors.push(issue('invalid_legacy_review_archive', 'Legacy review archive must be a JSON object or null.'));
     }
     if (hasCurrentContract) {
       if (value.packageType !== PACKAGE_TYPE) {
@@ -292,6 +305,19 @@
 
     const reviewMode = inferReviewMode(value);
     const normalized = errors.length === 0 ? normalizeProjectPackage(value) : null;
+    if (normalized && !normalized.legacyReviewArchive && (
+      version !== CURRENT_RELEASE || value.integrityRevision !== INTEGRITY_REVISION || value.reviewDecisions != null
+    )) {
+      // Index-based slots are not evidence of a vote for a stable record ID. Preserve them
+      // separately before the UI rebuilds its caches; never add them to screeningDecisions.
+      normalized.legacyReviewArchive = { sourceVersion: version };
+      for (const field of ['reviewDecisions', 'dualReviewResults', 'dualReviewConflictState']) {
+        if (value[field] !== undefined) normalized.legacyReviewArchive[field] = clonePlain(value[field], null);
+      }
+    }
+    if (normalized?.legacyReviewArchive) {
+      warnings.push(issue('legacy_review_integrity', '旧版项目：请核对原始摘要、统计符号和待审决定。已丢失的文字无法恢复。 / Legacy project: verify abstracts, statistical symbols and pending decisions. Missing text cannot be recovered.'));
+    }
     return {
       ok: errors.length === 0,
       kind,
@@ -390,6 +416,7 @@
     PACKAGE_SCHEMA,
     PRODUCER,
     CURRENT_RELEASE,
+    INTEGRITY_REVISION,
     buildProjectPackage,
     diagnoseProjectPackage,
     parseProjectPackageText,

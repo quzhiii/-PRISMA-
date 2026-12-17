@@ -10,7 +10,14 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const DUAL_REVIEW_SCHEMA_VERSION = 'dual_review.v2.5-alpha';
-  const VALID_SCREENING_DECISIONS = new Set(['include', 'exclude', 'uncertain', 'pending']);
+  const VALID_SCREENING_DECISIONS = new Set(['include', 'exclude', 'not_retrieved', 'uncertain', 'pending']);
+  const FINAL_DECISIONS = new Set(['include', 'exclude', 'not_retrieved']);
+  const KNOWN_REASONS = new Set([
+    'wrong_population', 'wrong_intervention_or_exposure', 'wrong_comparator', 'wrong_outcome',
+    'wrong_study_design', 'non_empirical', 'duplicate', 'not_full_text_available', 'non_target_language',
+    'outside_year_range', 'protocol_only', 'review_article', 'conference_abstract_only', 'other',
+    '人群不符', '干预不符', '对照不符', '缺乏结局', '数据不完整', '研究设计不合适', '其他',
+  ]);
   const RESOLVER_REVIEWER_IDS = new Set(['resolver', 'resolver_1', 'resolver-1', 'consensus', 'final', 'final_decision']);
   const QUALITY_CONFLICT_FIELDS = Object.freeze(['overall_judgement', 'status']);
   const DUAL_REVIEW_CONFLICT_EXPORT_COLUMNS = Object.freeze([
@@ -92,25 +99,19 @@
     return '';
   }
 
-  function normalizeScreeningDecision(value, options = {}) {
+  function normalizeScreeningDecision(value) {
     const normalized = normalizeText(value);
-    const emptyAs = VALID_SCREENING_DECISIONS.has(options.emptyAs) ? options.emptyAs : 'pending';
-
-    if (!normalized) return emptyAs;
     if (normalized === '__uncertain__' || normalized === 'unclear' || normalized === 'maybe') return 'uncertain';
     if (normalized === '__include__' || normalized === 'keep' || normalized === 'retain') return 'include';
-    if (VALID_SCREENING_DECISIONS.has(normalized)) return normalized;
-
-    return options.treatUnknownAsExclude === false ? emptyAs : 'exclude';
+    if (normalized === '__not_retrieved__') return 'not_retrieved';
+    return VALID_SCREENING_DECISIONS.has(normalized) ? normalized : 'pending';
   }
 
-  function normalizeReviewSelection(value) {
+  function normalizeReviewSelection(value, options = {}) {
     const rawValue = normalizeString(value, '');
-    const decision = normalizeScreeningDecision(rawValue, {
-      emptyAs: 'include',
-      treatUnknownAsExclude: true,
-    });
-
+    const knownReason = KNOWN_REASONS.has(rawValue)
+      || (Array.isArray(options.exclusionReasons) && options.exclusionReasons.includes(rawValue));
+    const decision = rawValue && knownReason ? 'exclude' : normalizeScreeningDecision(rawValue);
     return {
       decision,
       exclusionReason: decision === 'exclude' ? rawValue : '',
@@ -124,18 +125,20 @@
       ? normalizeReviewSelection(payload.selection)
       : null;
     const metadata = normalizeObject(payload.metadata);
-    const decision = normalizeScreeningDecision(
-      payload.decision || payload.human_decision || (selection && selection.decision),
-      { emptyAs: selection ? selection.decision : 'pending', treatUnknownAsExclude: false }
-    );
-    const timestamp = normalizeString(payload.updatedAt || payload.updated_at || payload.decidedAt || payload.decided_at, '') || nowIso();
-    const reviewerId = normalizeReviewerId(payload.reviewerId || payload.reviewer_id, 'reviewer_1');
+    const rawDecision = payload.decision ?? payload.human_decision ?? selection?.decision;
+    // The historical UI wrote an empty select as include, including untouched rows.
+    // Preserve the stored data; require confirmation when projecting these ambiguous entries.
+    const implicitKeep = (metadata.originalSelection === '' || metadata.original_selection === '')
+      && normalizeScreeningDecision(rawDecision) === 'include';
+    const decision = implicitKeep ? 'pending' : normalizeScreeningDecision(rawDecision);
+    const timestamp = normalizeString(payload.updatedAt || payload.updated_at || payload.decidedAt || payload.decided_at, '');
+    const reviewerId = normalizeString(payload.reviewerId || payload.reviewer_id, '');
     const exclusionReason = decision === 'exclude'
       ? normalizeString(payload.exclusionReason || payload.exclusion_reason || (selection && selection.exclusionReason), 'other')
       : '';
 
     return {
-      decisionId: normalizeString(payload.decisionId || payload.decision_id, makeId('decision')),
+      decisionId: normalizeString(payload.decisionId || payload.decision_id, ''),
       projectId: normalizeString(payload.projectId || payload.project_id, ''),
       recordId: normalizeString(payload.recordId || payload.record_id, ''),
       stage: normalizeString(payload.stage || payload.screening_stage, 'full_text'),
@@ -154,39 +157,48 @@
     };
   }
 
-  function createReviewerDecision(input) {
-    return normalizeScreeningDecisionRecord(input);
+  function createReviewerDecision(input = {}) {
+    const entry = normalizeScreeningDecisionRecord(input);
+    if (!entry.decisionId) entry.decisionId = makeId('decision');
+    if (!entry.updatedAt) entry.updatedAt = nowIso();
+    if (!entry.decidedAt) entry.decidedAt = entry.updatedAt;
+    return entry;
   }
 
-  function decisionSignature(decisionInput) {
-    const decision = normalizeScreeningDecisionRecord(decisionInput);
-    return decision.decision === 'exclude'
-      ? `${decision.decision}:${decision.exclusionReason || 'other'}`
-      : decision.decision;
+  function decisionSignature(input) {
+    const decision = normalizeScreeningDecisionRecord(input);
+    const reason = decision.metadata.originalReason || decision.exclusionReason;
+    return decision.decision === 'exclude' ? `exclude:${reason || 'other'}` : decision.decision;
   }
 
   function compareDecisionTime(left, right) {
-    const leftTime = normalizeString(left && (left.updatedAt || left.decidedAt), '');
-    const rightTime = normalizeString(right && (right.updatedAt || right.decidedAt), '');
-
-    if (leftTime !== rightTime) {
-      return leftTime.localeCompare(rightTime);
+    if (left.decisionId && left.decisionId === right.decisionId) {
+      const revisionDelta = (Number(left.metadata?.revision) || 0) - (Number(right.metadata?.revision) || 0);
+      if (revisionDelta) return revisionDelta;
     }
-
-    return normalizeString(left && left.decisionId, '').localeCompare(normalizeString(right && right.decisionId, ''));
+    const leftTime = left.updatedAt || left.decidedAt || '';
+    const rightTime = right.updatedAt || right.decidedAt || '';
+    const delta = Date.parse(leftTime) - Date.parse(rightTime);
+    if (Number.isFinite(delta) && delta !== 0) return delta;
+    if (!Number.isFinite(delta) && leftTime !== rightTime) return leftTime.localeCompare(rightTime);
+    return left.decisionId.localeCompare(right.decisionId);
   }
 
   function getLatestScreeningDecisions(decisions) {
     const byKey = new Map();
     (Array.isArray(decisions) ? decisions : []).forEach((entry) => {
       const decision = normalizeScreeningDecisionRecord(entry);
-      const key = `${decision.recordId}::${decision.stage}::${decision.reviewerId}`;
+      if (!decision.recordId) return;
+      const key = JSON.stringify([decision.projectId, decision.recordId, decision.stage, decision.reviewerId]);
       const existing = byKey.get(key);
-      if (!existing || compareDecisionTime(existing, decision) <= 0) {
+      if (!existing || compareDecisionTime(existing, decision) < 0) {
         byKey.set(key, decision);
+      } else if (compareDecisionTime(existing, decision) === 0
+        && JSON.stringify(summarizeDecision(existing)) !== JSON.stringify(summarizeDecision(decision))) {
+        // A divergent edit with the same identity and version has no defensible ordering.
+        byKey.set(key, { ...decision, decision: 'pending' });
       }
     });
-
     return Array.from(byKey.values());
   }
 
@@ -205,138 +217,128 @@
       || metadata.resolution_source === 'resolver';
   }
 
-  function groupDecisionsByRecordStage(decisions) {
+  function isIndependentDecision(decision) {
+    return !isResolverDecision(decision) && !['rule', 'ai', 'system', 'model'].includes(normalizeText(decision.source))
+      && decision.reviewerId !== 'system_rule';
+  }
+
+  function matchesBinding(binding, decision) {
+    if (!binding || !decision.decisionId || !decision.updatedAt) return false;
+    const expected = summarizeDecision(decision);
+    return Object.keys(expected).every(key => binding[key] === expected[key]);
+  }
+
+  // The same projection drives review rows, agreement, conflict evidence, counts and finalization.
+  // Only full text is declared dual by the UI. Legacy pairs are recognized at either stage.
+  function deriveScreeningStates(decisions, records = [], options = {}) {
     const groups = new Map();
-    getLatestScreeningDecisions(decisions).forEach((decision) => {
-      const key = `${decision.recordId}::${decision.stage}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(decision);
+    const scopedProject = normalizeString(options.projectId || options.project_id, '');
+    const list = getLatestScreeningDecisions(decisions);
+    const projects = new Set(list.map(d => d.projectId).filter(Boolean));
+    const context = scopedProject || (projects.size === 1 ? [...projects][0] : '');
+    const stage = options.stage || 'full_text';
+    const recordMap = buildRecordMap(records);
+    function groupFor(projectId, recordId, recordStage) {
+      const key = JSON.stringify([projectId, recordId, recordStage]);
+      if (!groups.has(key)) groups.set(key, { projectId, recordId, stage: recordStage, rows: [] });
+      return groups.get(key);
+    }
+    recordMap.forEach((_, id) => groupFor(context, id, stage));
+    list.forEach(decision => {
+      if (scopedProject && decision.projectId && decision.projectId !== scopedProject) return;
+      if (options.restrictToRecords && (!recordMap.has(decision.recordId) || decision.stage !== stage)) return;
+      groupFor(decision.projectId || context, decision.recordId, decision.stage).rows.push(decision);
     });
+    return Array.from(groups.values(), ({ projectId, recordId, stage: recordStage, rows }) => {
+      const ordered = rows.sort(compareDecisionTime);
+      const human = ordered.filter(isIndependentDecision);
+      const resolver = ordered.filter(isResolverDecision).pop() || null;
+      const declared = recordStage === 'full_text' ? options.reviewMode : options.titleAbstractReviewMode;
+      const explicitDual = decision => /^reviewer[_-]?[ab]$/i.test(decision.reviewerId)
+        || decision.metadata.reviewMode === 'dual';
+      const dual = declared ? declared === 'dual' : Boolean(resolver
+        || human.some(d => getReviewerSlot(d.reviewerId) === 'B' || d.reviewerId === options.reviewerBId)
+        || (recordStage === 'full_text' && human.some(explicitDual)));
+      const state = { projectId, recordId, stage: recordStage, reviewMode: dual ? 'dual' : 'single',
+        reviewerA: null, reviewerB: null, singleDecision: null, resolverDecision: null, effectiveDecision: null };
+      if (!dual) {
+        const manual = human.filter(d => recordStage !== 'full_text' || (!explicitDual(d) && getReviewerSlot(d.reviewerId) !== 'B')).pop();
+        const rule = recordStage === 'title_abstract'
+          ? ordered.filter(d => d.reviewerId === 'system_rule' || d.source === 'rule').pop() : null;
+        const single = manual || rule || null;
+        state.singleDecision = single;
+        if (single && FINAL_DECISIONS.has(single.decision)) state.effectiveDecision = single;
+        state.status = state.effectiveDecision ? `single_${single.decision}` : 'pending_single';
+        return state;
+      }
 
-    return groups;
+      const pick = (slot, reviewerId) => human.filter(d => d.metadata.reviewMode !== 'single'
+        && (reviewerId ? d.reviewerId === reviewerId : getReviewerSlot(d.reviewerId) === slot)).pop() || null;
+      const a = state.reviewerA = pick('A', options.reviewerAId);
+      const b = state.reviewerB = pick('B', options.reviewerBId);
+      const missingA = !a || a.decision === 'pending';
+      const missingB = !b || b.decision === 'pending' || a?.reviewerId === b.reviewerId;
+      if (missingA || missingB) {
+        state.status = missingA && missingB ? 'pending_both' : missingA ? 'pending_A' : 'pending_B';
+      } else if (decisionSignature(a) === decisionSignature(b)) {
+        if (FINAL_DECISIONS.has(a.decision)) state.effectiveDecision = a;
+        state.status = state.effectiveDecision ? `agree_${a.decision}` : 'pending_confirmation';
+      } else if (resolver && FINAL_DECISIONS.has(resolver.decision)
+        && ['human', 'resolver'].includes(resolver.source)
+        && matchesBinding(resolver.metadata.reviewerA, a) && matchesBinding(resolver.metadata.reviewerB, b)) {
+        state.resolverDecision = state.effectiveDecision = resolver;
+        state.status = 'resolved';
+      } else {
+        state.status = resolver ? 'reopened' : 'conflict';
+      }
+      return state;
+    });
   }
 
-  function findLatestResolverDecision(group) {
-    return (Array.isArray(group) ? group : [])
-      .filter(isResolverDecision)
-      .sort(compareDecisionTime)
-      .pop() || null;
-  }
-
-  function pickReviewerDecision(group, slot, fallbackReviewerId) {
-    const normalizedFallback = normalizeReviewerId(fallbackReviewerId, '');
-    const matches = (Array.isArray(group) ? group : []).filter((decision) => {
-      if (isResolverDecision(decision)) return false;
-      if (normalizedFallback && decision.reviewerId === normalizedFallback) return true;
-      return getReviewerSlot(decision.reviewerId) === slot;
-    });
-
-    return matches.sort(compareDecisionTime).pop() || null;
+  function pairRows(decisions, records, options) {
+    const recordMap = buildRecordMap(records);
+    const states = options.screeningStates || deriveScreeningStates(decisions, records, options);
+    return states.filter(s => s.reviewMode === 'dual' || (s.stage === 'full_text' && s.status === 'pending_single'))
+      .map(({recordId, stage, status, reviewerA, reviewerB, resolverDecision, singleDecision}) => {
+        const a = reviewerA || singleDecision;
+        const b = reviewerB;
+        const pending = status.startsWith('pending_');
+        const signatures = { reviewerA: a ? decisionSignature(a) : '', reviewerB: b ? decisionSignature(b) : '' };
+        return {
+          schemaVersion: DUAL_REVIEW_SCHEMA_VERSION,
+          recordId, stage, record: recordMap.get(recordId) || null,
+          reviewerA: a, reviewerB: b, resolverDecision, signatures,
+          decisionStatus: status, pendingReview: pending,
+          updatedAt: [a?.updatedAt, b?.updatedAt, resolverDecision?.updatedAt].filter(Boolean).sort().pop() || '',
+        };
+      }).sort((l, r) => l.stage.localeCompare(r.stage) || l.recordId.localeCompare(r.recordId));
   }
 
   function buildScreeningConflictQueue(decisions, records, options = {}) {
-    const recordMap = buildRecordMap(records);
-    const groups = groupDecisionsByRecordStage(decisions);
-    const conflicts = [];
-
-    groups.forEach((group) => {
-      const reviewerA = pickReviewerDecision(group, 'A', options.reviewerAId);
-      const reviewerB = pickReviewerDecision(group, 'B', options.reviewerBId);
-
-      if (!reviewerA || !reviewerB) return;
-      if (reviewerA.decision === 'pending' || reviewerB.decision === 'pending') return;
-      if (decisionSignature(reviewerA) === decisionSignature(reviewerB)) return;
-
-      const resolverDecision = findLatestResolverDecision(group);
-      const recordId = reviewerA.recordId || reviewerB.recordId;
-      const stage = reviewerA.stage || reviewerB.stage;
-      const conflictId = `conflict-${stage}-${String(recordId).replace(/[^a-z0-9_-]/gi, '_')}`;
-
-      // P1 fix: Invalidate resolver if either reviewer edited after resolution
-      const resolverTime = resolverDecision ? normalizeString(resolverDecision.updatedAt || resolverDecision.decidedAt, '') : '';
-      const reviewerATime = normalizeString(reviewerA.updatedAt || reviewerA.decidedAt, '');
-      const reviewerBTime = normalizeString(reviewerB.updatedAt || reviewerB.decidedAt, '');
-      const resolverStillValid = resolverDecision
-        && resolverTime
-        && reviewerATime
-        && reviewerBTime
-        && compareDecisionTime(resolverDecision, reviewerA) >= 0
-        && compareDecisionTime(resolverDecision, reviewerB) >= 0;
-      const effectiveResolver = resolverStillValid ? resolverDecision : null;
-
-      conflicts.push({
-        conflictId,
-        conflictType: 'screening',
-        schemaVersion: DUAL_REVIEW_SCHEMA_VERSION,
-        recordId,
-        stage,
-        record: recordMap.get(recordId) || null,
-        reviewerA,
-        reviewerB,
-        resolverDecision: effectiveResolver,
-        status: effectiveResolver ? 'resolved' : 'pending',
+    return pairRows(decisions, records, options)
+      .filter(row => !row.decisionStatus.startsWith('agree_'))
+      .map(row => ({
+        ...row,
+        conflictId: `conflict-${row.stage}-${encodeURIComponent(row.recordId)}`,
+        conflictType: row.pendingReview ? 'screening_pending' : 'screening',
+        status: row.pendingReview ? row.decisionStatus : row.resolverDecision ? 'resolved' : 'pending',
         field: 'human_decision',
-        signatures: {
-          reviewerA: decisionSignature(reviewerA),
-          reviewerB: decisionSignature(reviewerB),
-        },
-        createdAt: normalizeString(reviewerA.updatedAt || reviewerA.decidedAt, '') || normalizeString(reviewerB.updatedAt || reviewerB.decidedAt, ''),
-        updatedAt: resolverDecision ? resolverDecision.updatedAt : (normalizeString(reviewerB.updatedAt, '') || normalizeString(reviewerA.updatedAt, '')),
-      });
-    });
-
-    return conflicts.sort((left, right) => {
-      const stageCompare = normalizeString(left.stage, '').localeCompare(normalizeString(right.stage, ''));
-      if (stageCompare !== 0) return stageCompare;
-      return normalizeString(left.recordId, '').localeCompare(normalizeString(right.recordId, ''));
-    });
+        createdAt: row.reviewerA?.updatedAt || row.reviewerB?.updatedAt || '',
+      }));
   }
 
   function buildScreeningAgreementPairs(decisions, records, options = {}) {
-    const recordMap = buildRecordMap(records);
-    const groups = groupDecisionsByRecordStage(decisions);
-    const pairs = [];
-
-    groups.forEach((group) => {
-      const reviewerA = pickReviewerDecision(group, 'A', options.reviewerAId);
-      const reviewerB = pickReviewerDecision(group, 'B', options.reviewerBId);
-
-      if (!reviewerA || !reviewerB) return;
-      if (reviewerA.decision === 'pending' || reviewerB.decision === 'pending') return;
-
-      const resolverDecision = findLatestResolverDecision(group);
-      const recordId = reviewerA.recordId || reviewerB.recordId;
-      const stage = reviewerA.stage || reviewerB.stage;
-      const reviewerASignature = decisionSignature(reviewerA);
-      const reviewerBSignature = decisionSignature(reviewerB);
-      const agreement = reviewerASignature === reviewerBSignature;
-      const pairId = `pair-${stage}-${String(recordId).replace(/[^a-z0-9_-]/gi, '_')}`;
-
-      pairs.push({
-        pairId,
-        schemaVersion: DUAL_REVIEW_SCHEMA_VERSION,
-        recordId,
-        stage,
-        record: recordMap.get(recordId) || null,
-        reviewerA,
-        reviewerB,
-        resolverDecision,
-        agreement,
-        status: agreement ? 'agreement' : 'disagreement',
-        conflictStatus: agreement ? 'none' : resolverDecision ? 'resolved' : 'pending',
-        signatures: {
-          reviewerA: reviewerASignature,
-          reviewerB: reviewerBSignature,
-        },
-        updatedAt: resolverDecision ? resolverDecision.updatedAt : (normalizeString(reviewerB.updatedAt, '') || normalizeString(reviewerA.updatedAt, '')),
+    return pairRows(decisions, records, options)
+      .filter(row => !row.pendingReview || row.decisionStatus === 'pending_confirmation')
+      .map(row => {
+        const agreement = row.signatures.reviewerA === row.signatures.reviewerB;
+        return {
+          ...row, agreement,
+          pairId: `pair-${row.stage}-${encodeURIComponent(row.recordId)}`,
+          status: agreement ? 'agreement' : 'disagreement',
+          conflictStatus: agreement ? 'none' : row.resolverDecision ? 'resolved' : 'pending',
+        };
       });
-    });
-
-    return pairs.sort((left, right) => {
-      const stageCompare = normalizeString(left.stage, '').localeCompare(normalizeString(right.stage, ''));
-      if (stageCompare !== 0) return stageCompare;
-      return normalizeString(left.recordId, '').localeCompare(normalizeString(right.recordId, ''));
-    });
   }
 
   function calculateScreeningAgreementMetrics(decisions, records, options = {}) {
@@ -377,11 +379,8 @@
 
   function createResolverScreeningDecision(conflictInput, input = {}) {
     const conflict = conflictInput || {};
-    const selection = normalizeReviewSelection(input.selection !== undefined ? input.selection : input.finalDecision);
-    const finalDecision = normalizeScreeningDecision(input.decision || selection.decision, {
-      emptyAs: selection.decision,
-      treatUnknownAsExclude: false,
-    });
+    const selection = normalizeReviewSelection(input.selection !== undefined ? input.selection : input.finalDecision, input);
+    const finalDecision = normalizeScreeningDecision(input.decision ?? selection.decision);
     const exclusionReason = finalDecision === 'exclude'
       ? normalizeString(input.exclusionReason || selection.exclusionReason, 'other')
       : '';
@@ -391,13 +390,13 @@
 
     return {
       decisionId: normalizeString(input.decisionId, makeId('resolution')),
-      projectId: normalizeString(input.projectId, ''),
+      projectId: normalizeString(input.projectId, conflict.reviewerA?.projectId || conflict.reviewerB?.projectId),
       recordId,
       stage,
       decision: finalDecision,
       exclusionReason,
       reviewerId: normalizeReviewerId(input.resolverId || input.reviewerId, 'resolver_1'),
-      conflictStatus: 'resolved',
+      conflictStatus: FINAL_DECISIONS.has(finalDecision) ? 'resolved' : 'pending',
       finalExportStatus: finalDecision === 'include' ? 'included' : finalDecision === 'exclude' ? 'excluded' : 'warning',
       source: 'human',
       notes: normalizeString(input.notes || input.discussion, ''),
@@ -419,9 +418,16 @@
   function summarizeDecision(decisionInput) {
     const decision = normalizeScreeningDecisionRecord(decisionInput);
     return {
+      decisionId: decision.decisionId,
+      projectId: decision.projectId,
+      recordId: decision.recordId,
+      stage: decision.stage,
       reviewerId: decision.reviewerId,
       decision: decision.decision,
       exclusionReason: decision.exclusionReason,
+      originalReason: normalizeString(decision.metadata.originalReason, ''),
+      notes: decision.notes,
+      revision: Number(decision.metadata.revision) || 0,
       updatedAt: decision.updatedAt,
     };
   }
@@ -746,7 +752,7 @@
       if (aLabels[index] === bLabels[index]) agreementCount += 1;
     }
 
-    const percentAgreement = sampleSize > 0 ? agreementCount / sampleSize : 0;
+    const percentAgreement = sampleSize > 0 ? agreementCount / sampleSize : null;
     const kappaStats = calculateCohensKappa(aLabels, bLabels);
 
     return {
@@ -755,8 +761,8 @@
       agreementCount,
       disagreementCount: sampleSize - agreementCount,
       percentAgreement,
-      percentAgreementRounded: Math.round(percentAgreement * 1000) / 1000,
-      percentAgreementPercent: Math.round(percentAgreement * 1000) / 10,
+      percentAgreementRounded: sampleSize ? Math.round(percentAgreement * 1000) / 1000 : null,
+      percentAgreementPercent: sampleSize ? Math.round(percentAgreement * 1000) / 10 : null,
       kappa: kappaStats.kappa,
       observedAgreement: kappaStats.observedAgreement,
       expectedAgreement: kappaStats.expectedAgreement,
@@ -791,9 +797,9 @@
     const sampleSize = aList.length;
     if (sampleSize === 0) {
       return {
-        kappa: 0,
-        observedAgreement: 0,
-        expectedAgreement: 0,
+        kappa: null,
+        observedAgreement: null,
+        expectedAgreement: null,
         categories: [],
         confusionMatrix: {},
       };
@@ -825,12 +831,13 @@
       expectedAgreement += (rowSum * colSum) / (sampleSize * sampleSize);
     });
 
+    // Perfect raw agreement in a single category has no chance-corrected estimate.
     const kappa = expectedAgreement === 1
-      ? (observedAgreement === 1 ? 1 : 0)
+      ? null
       : (observedAgreement - expectedAgreement) / (1 - expectedAgreement);
 
     return {
-      kappa: Math.round(kappa * 1000) / 1000,
+      kappa: kappa === null ? null : Math.round(kappa * 1000) / 1000,
       observedAgreement: Math.round(observedAgreement * 1000) / 1000,
       expectedAgreement: Math.round(expectedAgreement * 1000) / 1000,
       categories,
@@ -839,13 +846,16 @@
   }
 
   function buildExportGateStatus(input = {}) {
-    const screeningConflicts = Array.isArray(input.screeningConflicts) ? input.screeningConflicts : [];
+    const screeningConflicts = Array.isArray(input.screeningConflicts) ? input.screeningConflicts
+      : buildScreeningConflictQueue(input.screeningDecisions || input.decisions || [], input.records || [], input.options || input);
+    const pendingReviews = screeningConflicts.filter(row => row?.pendingReview);
     const qualityConflicts = Array.isArray(input.qualityConflicts) ? input.qualityConflicts : [];
-    const unresolvedScreening = screeningConflicts.filter((conflict) => conflict && conflict.status !== 'resolved');
+    const unresolvedScreening = screeningConflicts.filter((conflict) => conflict && !conflict.pendingReview && conflict.status !== 'resolved');
     const unresolvedQuality = qualityConflicts.filter((conflict) => conflict && conflict.status !== 'resolved');
     const unresolvedConflictCount = unresolvedScreening.length + unresolvedQuality.length;
     const warnings = [];
 
+    if (pendingReviews.length) warnings.push(`${pendingReviews.length} incomplete full-text review(s).`);
     if (unresolvedScreening.length > 0) {
       warnings.push(`${unresolvedScreening.length} unresolved screening conflict(s) remain.`);
     }
@@ -856,7 +866,11 @@
 
     return {
       schemaVersion: DUAL_REVIEW_SCHEMA_VERSION,
-      status: unresolvedConflictCount > 0 ? 'warning' : 'clear',
+      status: warnings.length ? 'warning' : 'clear',
+      canFinalize: warnings.length === 0,
+      pendingReviewCount: pendingReviews.length,
+      pendingReviewerACount: pendingReviews.filter(c => ['pending_both', 'pending_A'].includes(c.decisionStatus)).length,
+      pendingReviewerBCount: pendingReviews.filter(c => ['pending_both', 'pending_B'].includes(c.decisionStatus)).length,
       hasUnresolvedConflicts: unresolvedConflictCount > 0,
       unresolvedConflictCount,
       unresolvedScreeningConflictCount: unresolvedScreening.length,
@@ -887,14 +901,27 @@
         screeningPairs.map((pair) => pair.reviewerB)
       );
     const exportGate = input.exportGate || buildExportGateStatus({ screeningConflicts, qualityConflicts });
+    const states = input.screeningStates || deriveScreeningStates(screeningDecisions, records, input.options || {});
+    const reviewMode = input.reviewMode || input.options?.reviewMode || (states.some(s => s.reviewMode === 'dual') ? 'dual' : 'single');
+    const progress = states.map(row => ({
+      recordId: row.recordId, stage: row.stage, status: row.status,
+      effectiveDecision: row.effectiveDecision?.decision || null,
+    }));
 
     return {
       schemaVersion: DUAL_REVIEW_SCHEMA_VERSION,
       exportType: 'dual_review_agreement',
+      reviewMode,
+      reviewStatus: input.reviewStatus || (exportGate.canFinalize ? 'reviewed' : 'draft'),
       generatedAt: normalizeString(input.generatedAt, '') || nowIso(),
       screening: {
+        progress,
         metrics: {
           ...screeningMetrics,
+          ...(screeningPairs.length ? {} : {
+            sampleSize: 0, kappa: null, observedAgreement: null, expectedAgreement: null, percentAgreement: null,
+            percentAgreementRounded: null, percentAgreementPercent: null,
+          }),
           scope: 'screening',
           pairCount: screeningPairs.length,
           disagreementPairCount: screeningPairs.filter((pair) => !pair.agreement).length,
@@ -904,7 +931,7 @@
         pairs: screeningPairs.map(summarizeAgreementPair),
       },
       conflicts: {
-        screening: summarizeConflicts(screeningConflicts),
+        screening: summarizeConflicts(screeningConflicts.filter(row => !row.pendingReview)),
         quality: summarizeConflicts(qualityConflicts),
       },
       exportGate,
@@ -945,6 +972,7 @@
       title: getRecordTitle(pair.record),
       status: normalizeString(pair.status, ''),
       conflictStatus: normalizeString(pair.conflictStatus || pair.conflict_status, ''),
+      decisionStatus: pair.decisionStatus,
       reviewerA: pair.reviewerA ? summarizeDecision(pair.reviewerA) : null,
       reviewerB: pair.reviewerB ? summarizeDecision(pair.reviewerB) : null,
       signatures: {
@@ -980,10 +1008,10 @@
         ? differences.map((difference) => normalizeString(difference.field, '')).filter(Boolean).join(';')
         : normalizeString(conflict.field, 'human_decision'),
       reviewer_a_id: normalizeString(reviewerA.reviewerId || reviewerA.reviewer_id, ''),
-      reviewer_a_decision: isQuality ? summarizeQualityAssessmentForExport(reviewerA) : decisionSignature(reviewerA),
+      reviewer_a_decision: isQuality ? summarizeQualityAssessmentForExport(reviewerA) : conflict.reviewerA ? decisionSignature(reviewerA) : '',
       reviewer_a_reason: isQuality ? '' : normalizeString(reviewerA.exclusionReason || reviewerA.exclusion_reason, ''),
       reviewer_b_id: normalizeString(reviewerB.reviewerId || reviewerB.reviewer_id, ''),
-      reviewer_b_decision: isQuality ? summarizeQualityAssessmentForExport(reviewerB) : decisionSignature(reviewerB),
+      reviewer_b_decision: isQuality ? summarizeQualityAssessmentForExport(reviewerB) : conflict.reviewerB ? decisionSignature(reviewerB) : '',
       reviewer_b_reason: isQuality ? '' : normalizeString(reviewerB.exclusionReason || reviewerB.exclusion_reason, ''),
       resolver_id: resolver ? normalizeString(resolver.reviewerId || resolver.reviewer_id, '') : '',
       final_decision: resolver ? (isQuality ? summarizeQualityAssessmentForExport(resolver) : decisionSignature(resolver)) : '',
@@ -1045,7 +1073,8 @@
       return '';
     }
 
-    const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const raw = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const text = typeof value === 'string' && /^[\s\u0000-\u001f]*[=+@-]/.test(raw) ? "'" + raw : raw;
     if (/[",\n\r]/.test(text)) {
       return `"${text.replace(/"/g, '""')}"`;
     }
@@ -1065,6 +1094,7 @@
     createResolverQualityAssessment,
     createQualityConflictResolvedAuditEvent,
     getLatestScreeningDecisions,
+    deriveScreeningStates,
     buildScreeningConflictQueue,
     buildScreeningAgreementPairs,
     buildQualityConflictQueue,

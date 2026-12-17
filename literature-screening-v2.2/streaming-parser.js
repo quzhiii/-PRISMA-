@@ -170,6 +170,7 @@
         session.pendingQuote = false;
         session.inQuotes = false;
       }
+      if (session.inQuotes) throw new Error('CSV/TSV: incomplete quoted field');
       if (session.currentField.length > 0 || session.currentRow.length > 0) {
         session.currentRow.push(session.currentField);
         session.currentField = '';
@@ -187,14 +188,25 @@
     }
 
     if (!session.headers) {
-      session.headers = row.map((header) => String(header || '').trim().replace(/^"|"$/g, ''));
+      session.headers = row.map((header) => {
+        const name = String(header ?? '').trim();
+        return name.startsWith('_') ? 'source' + name : name;
+      });
+      if (session.headers.some(name => !name) || new Set(session.headers).size !== session.headers.length) {
+        throw new Error('CSV/TSV: blank or duplicate column name');
+      }
       return;
     }
 
     const record = {};
     session.headers.forEach((header, index) => {
-      record[header] = String(row[index] ?? '').trim();
+      record[header] = String(row[index] ?? '');
     });
+    if (row.length !== session.headers.length) {
+      // Preserve all cells for local verification, including any surplus.
+      record._parse_error = 'column_mismatch';
+      record._parse_cells = row.slice();
+    }
     records.push(normalizeChineseSourceRecord(record));
     session.parsedCount += 1;
   }
@@ -227,6 +239,10 @@
         DP: 'year',
         DO: 'doi',
         AID: 'doi',
+        LID: 'doi',
+        PMC: 'pmcid',
+        PMCID: 'pmcid',
+        PT: 'publication_type',
         AB: 'abstract',
         N2: 'abstract',
         KW: 'keywords',
@@ -268,6 +284,14 @@
     const normalizedLine = String(line || '').replace(/\r$/, '');
     const trimmed = normalizedLine.trim();
 
+    // A six-space continuation is content, not a record delimiter or a new tag.
+    if (session.currentField && /^ {6}/.test(normalizedLine)) {
+      const field = session.currentField;
+      const join = field === 'abstract' || field === 'title' ? '\n' : ' ';
+      session.currentRecord[field] = (session.currentRecord[field] ?? '') + join + normalizedLine.slice(6);
+      return;
+    }
+
     if (!trimmed || /^ER\s*-\s*/i.test(trimmed)) {
       pushTaggedRecord(session, records);
       session.currentField = '';
@@ -279,7 +303,7 @@
       const tag = match[1].trim().toUpperCase();
       const rawValue = String(match[2] || '').trim();
 
-      if (tag === 'TY' && Object.keys(session.currentRecord).length > 0) {
+      if ((tag === 'TY' && Object.keys(session.currentRecord).length > 0) || (tag === 'PMID' && session.format === 'nbib' && session.currentRecord.pmid)) {
         pushTaggedRecord(session, records);
       }
 
@@ -305,6 +329,16 @@
       return;
     }
 
+    if (['doi', 'pmid', 'pmcid'].includes(mappedField) && rawValue) {
+      // The first identifier is not necessarily a DOI; AID may carry a PII.
+      (session.currentRecord._identifier_sources ||= []).push({ field: tag, raw: rawValue });
+    }
+    if (mappedField === 'publication_type') {
+      const previous = session.currentRecord.publication_type;
+      session.currentRecord.publication_type = previous ? previous + '; ' + rawValue : rawValue;
+      session.currentField = '';
+      return;
+    }
     if (mappedField === 'doi') {
       const doiValue = extractDoiValue(rawValue);
       if (doiValue) {
@@ -315,7 +349,7 @@
           session.currentRecord.identifier_raw = doiValue;
         }
       }
-      session.currentField = 'doi';
+      session.currentField = '';
       return;
     }
 
@@ -607,6 +641,7 @@
         continue;
       }
 
+      if (char === '\r' && index === session.buffer.length - 1 && !flush) break;
       lines.push(session.buffer.slice(start, index));
       if (char === '\r' && session.buffer[index + 1] === '\n') {
         index += 1;
@@ -633,12 +668,9 @@
     const text = String(value || '').trim();
     if (!text) return '';
 
-    const doiMatch = text.match(/10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i);
-    if (doiMatch) {
-      return doiMatch[0];
-    }
-
-    return text.includes('[doi]') ? text.replace(/\s*\[doi\]\s*/i, '').trim() : text;
+    const doi = text.replace(/\s*\[doi\]\s*$/i, '').replace(/^doi\s*:?\s*/i, '')
+      .replace(/^(?:https?:\/\/)?(?:(?:dx\.)?doi\.org\/|link\.cnki\.net\/doi\/)/i,'');
+    return /^10\.\d{4,9}\/[^\s<>]+$/i.test(doi) ? doi : '';
   }
 
   function firstField(record, fields) {

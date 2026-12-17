@@ -20,45 +20,32 @@ try {
     importScripts('../dedup-engine.js?v=20260328-enwfix');
   }
 } catch (error) {
-  // PARSE_FILE can still work without the shared engine; DEDUP will fallback if needed.
+  // PARSE_FILE remains usable. DEDUP must fail closed without the shared engine.
 }
 
 try {
   if (typeof self !== 'undefined' && (!self.StreamingParser || typeof self.StreamingParser.createStreamingSession !== 'function')) {
-    importScripts('streaming-parser.js?v=20260422-streaming-v2');
+    importScripts('streaming-parser.js?v=m1');
   }
 } catch (error) {
   // Legacy PARSE_FILE can still work without the streaming parser module.
 }
 
+if (typeof importScripts === 'function' && !globalThis.BibliographyCodec) {
+  importScripts('bibliography-codec.js?v=m1');
+}
+
 const STREAMING_SESSIONS = new Map();
 
+function parseWithStreamingParser(format, text) {
+  const parser = resolveStreamingParser();
+  const session = parser.createStreamingSession({ format });
+  return [...parser.pushChunk(session, text).records, ...parser.finishSession(session).records]
+    .map(normalizeChineseSourceRecord);
+}
+
 function parseCSV(content, delimiter = ',') {
-  const records = [];
-  const lines = content.split(/\r?\n/).filter(line => line.trim());
-  if (lines.length < 2) return records;
-  
-  const headers = lines[0].split(delimiter).map(h => h.trim().toLowerCase());
-  
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i].split(delimiter);
-    const record = {};
-    headers.forEach((header, idx) => {
-      record[header] = values[idx]?.trim() || '';
-    });
-    records.push(normalizeChineseSourceRecord(record));
-    
-    // 定期发送解析进度
-    if (i % 1000 === 0) {
-      self.postMessage({
-        type: 'PARSE_PROGRESS',
-        parsed: i,
-        total: lines.length
-      });
-    }
-  }
-  
-  return records;
+  return parseWithStreamingParser(delimiter === '\t' ? 'tsv' : 'csv', content);
 }
 
 function parseTSV(content) {
@@ -66,6 +53,7 @@ function parseTSV(content) {
 }
 
 function parseRIS(content) {
+  if (resolveStreamingParser()) return parseWithStreamingParser('ris', content);
   const records = [];
   const entries = content.split(/\n(?=TY\s+-|PMID\s+-)/);
 
@@ -287,26 +275,7 @@ function parseENW(content) {
 }
 
 function parseBibTeX(content) {
-  const records = [];
-  const entryPattern = /@(\w+)\s*\{\s*([^,]+),\s*([\s\S]*?)\n\}/g;
-  let match;
-  
-  while ((match = entryPattern.exec(content)) !== null) {
-    const [, type, key, fields] = match;
-    const record = { entryType: type, entryKey: key };
-    
-    const fieldPattern = /(\w+)\s*=\s*(?:\{([^}]*)\}|"([^"]*)"|(\d+))/g;
-    let fieldMatch;
-    
-    while ((fieldMatch = fieldPattern.exec(fields)) !== null) {
-      const [, fieldName, braceVal, quoteVal, numberVal] = fieldMatch;
-      record[fieldName.toLowerCase()] = braceVal || quoteVal || numberVal;
-    }
-    
-    records.push(record);
-  }
-  
-  return records;
+  return globalThis.BibliographyCodec.parseBibtex(content);
 }
 
 function parseRDF(content) {
@@ -484,15 +453,18 @@ function getAttributeValueFromTag(xml, tagName, attributeName) {
 }
 
 function cleanXmlText(value) {
-  return decodeXmlEntities(String(value || ''))
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function stripInlineHtmlTags(text) {
-  return String(text || '').replace(/<[^>]+>/g, ' ');
+  // Decode each XML text token once, after splitting off real markup. A CDATA
+  // section is literal text, not another layer of XML. No HTML parser or network.
+  return String(value ?? '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\/?[\w:.-]+(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>|[^<]+|</g,
+    (token, literal) => {
+      if (literal !== undefined) return literal;
+      if (token === '<' || !token.startsWith('<')) return decodeXmlEntities(token);
+      if (/^<(?:\w+:)?sup\b/i.test(token)) return '^(';
+      if (/^<(?:\w+:)?sub\b/i.test(token)) return '_(';
+      if (/^<\/(?:\w+:)?(?:sup|sub)>/i.test(token)) return ')';
+      if (/^<(?:\w+:)?br\b|^<\/(?:\w+:)?p>/i.test(token)) return '\n';
+      return '';
+    }).trim();
 }
 
 function findChineseAbstractNoiseIndex(text) {
@@ -530,11 +502,10 @@ function hasAbstractTruncationSignal(text) {
 }
 
 function normalizeChineseSourceAbstractQuality(value, sourceDatabase) {
-  const original = String(value || '').replace(/\u00a0/g, ' ').trim();
-  let abstract = stripInlineHtmlTags(original)
-    .replace(/^摘要\s*[:：]\s*/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // CSV/RIS/BibTeX are plain text, even when their text resembles markup.
+  // XML tags/entities are interpreted only by the XML reader.
+  const original = String(value ?? '');
+  let abstract = original;
   const noiseIndex = findChineseAbstractNoiseIndex(abstract);
   const noiseDetected = noiseIndex >= 0;
 
@@ -643,6 +614,9 @@ function normalizeChineseSourceRecord(record) {
   if (next.sinomed_id) next.source_database = next.source_database || 'SinoMed';
 
   const abstractQuality = normalizeChineseSourceAbstractQuality(next.abstract, next.source_database);
+  if (abstractQuality.abstract !== String(next.abstract ?? '') && next._abstract_original == null) {
+    next._abstract_original = String(next.abstract);
+  }
   next.abstract = abstractQuality.abstract;
   if (abstractQuality.abstract_noise_detected) {
     next.abstract_noise_detected = true;
@@ -657,13 +631,12 @@ function normalizeChineseSourceRecord(record) {
 }
 
 function decodeXmlEntities(value) {
-  return String(value || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'");
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return String(value ?? '').replace(/&(amp|lt|gt|quot|apos|#x[\da-fA-F]+|#\d+);/g, (all, name) => {
+    if (name in entities) return entities[name];
+    const n = name[1] === 'x' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : all;
+  });
 }
 
 function extractYear(value) {
@@ -816,7 +789,7 @@ function prepareRecordForSharedDedup(record, index) {
   const year = record.year || record.PY || record.DP || '';
   const journal = record.journal || record.JO || record.JF || '';
   const pages = record.pages || record.SP || '';
-  const doi = record.doi || record.DOI || enrichedRecord.identifier_raw || '';
+  const doi = record.doi || record.DOI || '';
   const publicationType = record.publication_type || '';
 
   return {
@@ -949,7 +922,7 @@ self.onmessage = async (event) => {
             candidateDuplicateCount: result.candidateDuplicates.length
           };
         } else {
-          dedupOutcome = runLegacyWorkerDedup(recordsToDedup);
+          throw new Error('Shared deduplication engine unavailable; no records were removed.');
         }
 
         self.postMessage({

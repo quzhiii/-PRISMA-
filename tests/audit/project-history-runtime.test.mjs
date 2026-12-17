@@ -147,6 +147,7 @@ let aiSuggestionEvents = [];
 let projectHistory = [];
 let dualReviewResults = { A: {}, B: {}, final: {} };
 let appliedReviewerBundleIds = [];
+let legacyReviewArchive = null;
 let dualReviewConflictState = getEmptyDualReviewConflictState();
 let currentProjectId = 'project-history-runtime';
 let currentUserSession = null;
@@ -218,8 +219,10 @@ function confirm(message) { confirmLog.push(message); return true; }
     extractFunctionBlock(source, 'createProjectHistorySnapshot'),
     extractFunctionBlock(source, 'startNewProjectSession'),
     extractFunctionBlock(source, 'restoreProjectState'),
+    extractFunctionBlock(source, 'verifyRestoreSource'),
     extractFunctionBlock(source, 'restoreProjectHistorySnapshot'),
     extractFunctionBlock(source, 'removeSourceFileFromProject'),
+    extractFunctionBlock(source, 'assignPrismaIntakeIds'),
     extractFunctionBlock(source, 'cloneSampleRecords'),
     extractFunctionBlock(source, 'applySampleDataPayload'),
     `
@@ -342,7 +345,9 @@ test('restoring a snapshot preserves the current rollback timeline', async () =>
   harness.restoreProjectHistorySnapshot('snapshot-older');
 
   const state = harness.getState();
-  assert.deepEqual(state.uploadedData, [{ title: 'Older record' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.uploadedData)), [{ title: 'Older record' }]);
+  state.uploadedData[0].title = 'Revised after rollback';
+  assert.equal(olderSnapshot.state.uploadedData[0].title, 'Older record', 'restored edits cannot mutate the historical source');
   assert.deepEqual(state.projectHistory.map((snapshot) => snapshot.snapshot_id), ['snapshot-newer', 'snapshot-older']);
   assert.equal(state.auditEvents.at(-1).eventType, 'project_snapshot_restored');
 });

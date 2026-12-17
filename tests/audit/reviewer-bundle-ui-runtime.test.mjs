@@ -144,7 +144,7 @@ function createOwnerState() {
   };
 }
 
-async function loadReviewerBundleRuntimeHarness() {
+async function loadReviewerBundleRuntimeHarness(getPrismaSourceIssues) {
   const source = await fs.readFile(path.join(repoRoot, 'literature-screening-v2.2/app.js'), 'utf8');
   const extractedFunctions = [
     'getAuditActorContext',
@@ -153,6 +153,11 @@ async function loadReviewerBundleRuntimeHarness() {
     'getFulltextSelectValueFromDecision',
     'getQualityReviewConflictInputs',
     'getFulltextReviewRecordsForConflictState',
+    'getScreeningDecisionOptions',
+    'getCurrentFulltextReviewStates',
+    'renderRestoredProjectWorkspace',
+    'verifyRestoreSource',
+    'restoreDiagnosedProject',
     'refreshDualReviewConflictState',
     'persistAuditState',
     'appendAuditEventsSafe',
@@ -207,6 +212,7 @@ let aiSuggestionEvents = [];
 let projectHistory = [];
 let dualReviewResults = { A: {}, B: {}, final: {} };
 let appliedReviewerBundleIds = [];
+let legacyReviewArchive = null;
 let dualReviewConflictState = getEmptyDualReviewConflictState();
 let currentProjectId = null;
 let currentUserSession = null;
@@ -307,6 +313,9 @@ function displayUploadInfo() { displayLog.push('upload-info'); }
 function displayResults() { displayLog.push('results'); }
 function displayFulltextReviewUI() { displayLog.push('fulltext'); }
 function setStep(step) { currentStep = step; }
+function setFormRules() {}
+function setWorkspaceOnboardingVisible() {}
+function confirm() { return true; }
 function setReviewMode(mode) {
   isDualReviewMode = mode === 'dual';
   runtimeMode = isDualReviewMode ? RUNTIME_MODE.DUAL_MAIN : RUNTIME_MODE.SINGLE;
@@ -375,6 +384,7 @@ this.__exports = {
   getState,
   queueJsonFile,
   clearDownloads,
+  restoreDiagnosedProject,
   exportCollaborationSeedPackage,
   importCollaborationSeedPackage,
   exportReviewerDecisionBundle,
@@ -389,6 +399,7 @@ this.__exports = {
     ProjectHistoryEngine,
     ProjectPackageEngine,
     ReviewerBundleEngine,
+    getPrismaSourceIssues,
     __downloads: [],
     __queuedFiles: [],
     __objectUrls: new Map(),
@@ -419,13 +430,15 @@ test('browser runtime exports seed files and imports a clean reviewer context', 
   assert.match(seedA.sourceManifestHash, /^sha256:[0-9a-f]{64}$/);
   assert.match(seedA.bundleId, /^rb-[0-9a-f]{64}$/);
 
-  harness.queueJsonFile('seed-a.json', seedA);
-  harness.importCollaborationSeedPackage();
-  const imported = harness.getState();
+  const receiver = await loadReviewerBundleRuntimeHarness();
+  receiver.queueJsonFile('seed-a.json', seedA);
+  receiver.importCollaborationSeedPackage();
+  const imported = receiver.getState();
 
   assert.equal(imported.currentProjectId, 'm4-ui-smoke-project');
   assert.equal(imported.currentReviewer, 'A');
   assert.equal(imported.isDualReviewMode, true);
+  assert.equal(imported.currentStep, 4);
   assert.equal(imported.uploadedData.length, 2);
   assert.deepEqual(imported.screeningDecisions, []);
   assert.deepEqual(imported.qualityAssessments, []);
@@ -440,9 +453,10 @@ test('browser runtime exports a decision bundle, merges once, and rejects duplic
   const seedA = JSON.parse(harness.getState().downloads[0].text);
 
   harness.clearDownloads();
-  harness.queueJsonFile('seed-a.json', seedA);
-  harness.importCollaborationSeedPackage();
-  harness.setState({
+  const receiver = await loadReviewerBundleRuntimeHarness();
+  receiver.queueJsonFile('seed-a.json', seedA);
+  receiver.importCollaborationSeedPackage();
+  receiver.setState({
     screeningDecisions: [DualReviewEngine.createReviewerDecision({
       decisionId: 'ui-runtime-a-include',
       projectId: ownerState.currentProjectId,
@@ -453,8 +467,8 @@ test('browser runtime exports a decision bundle, merges once, and rejects duplic
       updatedAt: '2026-07-15T00:00:00.000Z',
     })],
   });
-  harness.exportReviewerDecisionBundle();
-  const decisionBundle = JSON.parse(harness.getState().downloads.at(-1).text);
+  receiver.exportReviewerDecisionBundle();
+  const decisionBundle = JSON.parse(receiver.getState().downloads.at(-1).text);
 
   assert.equal(decisionBundle.bundleType, 'reviewer_decision_bundle');
   assert.equal(decisionBundle.reviewer.reviewerId, 'reviewer_A');
@@ -506,4 +520,28 @@ test('browser runtime rejects a wrong-project bundle without creating a history 
   assert.equal(state.projectHistory.length, 0);
   assert.match(state.diagnosticsText, /Reviewer Bundle|无法恢复/);
   assert.equal(state.screeningDecisions.length, 0);
+});
+
+
+test('M1 E4: keyed restore checks source identity before it can replace local data', async () => {
+  const original = createOwnerState();
+  const candidate = {
+    projectId: 'different-payload',
+    uploadedData: [{ title: 'superseded' }],
+    screeningResults: { included: [], excluded: [], intakeRecords: [{ title: 'current' }], counts: {} },
+  };
+  for (const validator of [
+    (results, data) => results.intakeRecords[0].title !== data[0].title ? ['mismatched_record'] : [],
+    () => { throw new Error('malformed source'); },
+  ]) {
+    const harness = await loadReviewerBundleRuntimeHarness(validator);
+    harness.setState(original);
+    assert.equal(harness.restoreDiagnosedProject({ ok: true, normalized: candidate }, 'synthetic.json'), false);
+    const state = harness.getState();
+    assert.equal(state.currentProjectId, original.currentProjectId);
+    assert.deepEqual(state.uploadedData, original.uploadedData);
+    assert.equal(state.persisted.length, 0);
+    assert.equal(state.displayLog.length, 0);
+    assert.match(state.diagnosticsText, /source records/i);
+  }
 });

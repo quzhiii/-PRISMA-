@@ -41,6 +41,18 @@ const DUAL_REVIEW_EXPORT_TYPES = Object.freeze([
   'dual_review_agreement',
 ]);
 const EXPORT_SNAPSHOT_ARTIFACT_TYPES = Object.freeze([
+  'export_status',
+  'included',
+  'excluded',
+  'included_ris',
+  'excluded_ris',
+  'included_bibtex',
+  'excluded_bibtex',
+  'candidate-duplicates',
+  'svg-colorful',
+  'svg-blackwhite',
+  'svg-subtle',
+  'report',
   'audit_manifest',
   'audit_events',
   'audit_screening_decisions',
@@ -56,6 +68,7 @@ const EXPORT_SNAPSHOT_ARTIFACT_TYPES = Object.freeze([
   'quality_appraisal',
   'evidence_table',
   'grade_summary',
+  'project_backup',
 ]);
 const V25_FINAL_CONFLICT_GATED_EXPORT_TYPES = Object.freeze([
   'included',
@@ -104,6 +117,9 @@ const QUALITY_DISPLAY_LABELS = Object.freeze({
     cross_sectional: { zh: '横断面研究', en: 'Cross-sectional study' },
     diagnostic_accuracy: { zh: '诊断准确性研究', en: 'Diagnostic accuracy study' },
     non_randomized_intervention: { zh: '非随机干预研究', en: 'Non-randomized intervention' },
+    quasi_experimental: { zh: '准实验', en: 'Quasi-experimental' },
+    observational: { zh: '观察性研究', en: 'Observational' },
+    protocol: { zh: '研究方案', en: 'Protocol' },
     case_report: { zh: '病例报告', en: 'Case report' },
     case_series: { zh: '病例系列', en: 'Case series' },
     other: { zh: '其他 / 待确认', en: 'Other / needs review' },
@@ -122,11 +138,13 @@ const QUALITY_DISPLAY_LABELS = Object.freeze({
     case_report_lite: { zh: '病例报告简版', en: 'Case report lite' },
     generic_quality_shell: { zh: '通用质量评价框架', en: 'Generic quality shell' },
   },
-  evidence: {
-    high: { zh: '高', en: 'High' },
-    moderate: { zh: '中等', en: 'Moderate' },
-    low: { zh: '低', en: 'Low' },
-    very_low: { zh: '很低', en: 'Very low' },
+  provenance: {
+    rule_candidate: { zh: '规则提示，待确认', en: 'Rule hint, unconfirmed' },
+    legacy_unverified: { zh: '旧值待核', en: 'Unverified legacy value' },
+    model_suggestion: { zh: '模型建议，待确认', en: 'Model suggestion, unconfirmed' },
+    human: { zh: '人工记录', en: 'Reviewer entry' },
+    resolver: { zh: '人工裁决', en: 'Resolver entry' },
+    not_assessed: { zh: '未评价', en: 'Not assessed' },
   },
   judgement: {
     low_risk: { zh: '低风险', en: 'Low risk' },
@@ -166,6 +184,7 @@ let currentReviewer = 'A';
 let reviewerNames = { A: '审查员A', B: '审查员B' };
 let dualReviewResults = { A: {}, B: {}, final: {} };
 let appliedReviewerBundleIds = [];
+let legacyReviewArchive = null;
 let dualReviewConflictState = {
   screeningPairs: [],
   screeningConflicts: [],
@@ -393,68 +412,16 @@ const defaultRules = {
 };
 
 function normalizeQualityAssessmentsState(list) {
-  if (!Array.isArray(list)) return [];
-
-  return list
-    .filter(Boolean)
-    .map((assessment, index) => {
-      if (QUALITY_ENGINE && typeof QUALITY_ENGINE.createQualityAssessment === 'function') {
-        const normalized = QUALITY_ENGINE.createQualityAssessment(
-          {
-            id: assessment.record_id || assessment.recordId || `record-${index + 1}`,
-            title: assessment.title || '',
-            abstract: assessment.abstract || '',
-            publication_type: assessment.publication_type || assessment.study_design || '',
-          },
-          {
-            id: assessment.id || `qa-${index + 1}`,
-            projectId: assessment.project_id || assessment.projectId || currentProjectId || null,
-            recordId: assessment.record_id || assessment.recordId || `record-${index + 1}`,
-            status: assessment.status,
-            studyDesignFamily: assessment.study_design || assessment.studyDesignFamily,
-            toolFamily: assessment.tool_family || assessment.toolFamily,
-            domainScores: assessment.domain_scores || assessment.domainScores || [],
-            overallRisk: assessment.overall_risk || assessment.overallRisk,
-            evidenceAdjustments: assessment.evidence_adjustments || assessment.evidenceAdjustments || [],
-            evidenceFinal: assessment.evidence_final || assessment.evidenceFinal,
-            overallJudgement: assessment.overall_judgement || assessment.overallJudgement,
-            overrideReason: assessment.override_reason || assessment.overrideReason || '',
-            reviewerId: assessment.reviewer_id || assessment.reviewerId || '',
-            notes: assessment.notes || '',
-            updatedAt: assessment.updated_at || assessment.updatedAt,
-          }
-        );
-
-        return {
-          ...normalized,
-          reviewer_assessments: preserveQualityReviewerAssessments(assessment),
-        };
-      }
-
-      return {
-        id: assessment.id || `qa-${index + 1}`,
-        project_id: assessment.project_id || assessment.projectId || currentProjectId || null,
-        record_id: assessment.record_id || assessment.recordId || `record-${index + 1}`,
-        status: assessment.status || 'not_started',
-        study_design: assessment.study_design || assessment.studyDesignFamily || 'other',
-        study_type: assessment.study_type || assessment.study_design || assessment.studyDesignFamily || 'other',
-        tool_family: assessment.tool_family || assessment.toolFamily || 'generic_quality_shell',
-        template_id: assessment.template_id || assessment.templateId || '',
-        template_version: assessment.template_version || assessment.templateVersion || '',
-        domain_scores: assessment.domain_scores || assessment.domainScores || [],
-        domains: assessment.domains || assessment.domain_scores || assessment.domainScores || [],
-        overall_risk: assessment.overall_risk || assessment.overallRisk || 'unclear',
-        overall_judgement: assessment.overall_judgement || assessment.overallJudgement || assessment.overall_risk || assessment.overallRisk || 'unclear',
-        evidence_initial: assessment.evidence_initial || assessment.evidenceInitial || 'very_low',
-        evidence_adjustments: assessment.evidence_adjustments || assessment.evidenceAdjustments || [],
-        evidence_final: assessment.evidence_final || assessment.evidenceFinal || 'very_low',
-        override_reason: assessment.override_reason || assessment.overrideReason || '',
-        reviewer_id: assessment.reviewer_id || assessment.reviewerId || '',
-        reviewer_assessments: preserveQualityReviewerAssessments(assessment),
-        notes: assessment.notes || '',
-        updated_at: assessment.updated_at || assessment.updatedAt || new Date().toISOString(),
-      };
-    });
+  return (Array.isArray(list) ? list : []).filter(Boolean).map((stored, index) => {
+    const assessment = QUALITY_ENGINE?.restoreQualityAssessment
+      ? QUALITY_ENGINE.restoreQualityAssessment(null, stored, index)
+      : { ...stored, record_id: stored.record_id || stored.recordId || `record-${index + 1}` };
+    return {
+      ...assessment,
+      project_id: assessment.project_id || assessment.projectId || currentProjectId || null,
+      reviewer_assessments: preserveQualityReviewerAssessments(stored),
+    };
+  });
 }
 
 function preserveQualityReviewerAssessments(assessment) {
@@ -550,72 +517,31 @@ function createQualityAssessmentShellRecord(record, index) {
     tool_family: 'generic_quality_shell',
     domain_scores: [],
     overall_risk: 'unclear',
-    evidence_initial: 'very_low',
+    evidence_initial: 'not_assessed',
     evidence_adjustments: [],
-    evidence_final: 'very_low',
+    evidence_final: 'not_assessed',
     override_reason: '',
     notes: '',
     updated_at: new Date().toISOString(),
   };
 }
 
-function getQualitySourceField(record, fields = []) {
-  if (!record || typeof record !== 'object') return '';
-
-  for (const field of fields) {
-    const value = record[field];
-    if (Array.isArray(value)) {
-      const joined = value
-        .map((item) => String(item === undefined || item === null ? '' : item).trim())
-        .filter(Boolean)
-        .join('; ');
-      if (joined) return joined;
-      continue;
+// The appraisals array is also project history: a later screening revision
+// can remove a report from this view, but must not delete its reviewer notes.
+function getActiveQualityAssessments(records, includeMissing = false, forExport = false) {
+  const existing = new Map(normalizeQualityAssessmentsState(qualityAssessments)
+    .map((assessment) => [String(assessment.record_id), assessment]));
+  return (Array.isArray(records) ? records : []).map((record, index) => {
+    const stored = existing.get(buildQualityRecordId(record, index));
+    if (!stored) {
+      if (!includeMissing) return null;
+      const shell = createQualityAssessmentShellRecord(record, index);
+      // An export projection isn't a saved assessment or a new edit.
+      return forExport ? { ...shell, updated_at: '' } : shell;
     }
-
-    if (value !== undefined && value !== null && String(value).trim()) {
-      return String(value).trim();
-    }
-  }
-
-  return '';
-}
-
-function rehydrateQualityAssessmentFromSourceRecord(record, assessment, index) {
-  const recordId = buildQualityRecordId(record, index);
-
-  if (QUALITY_ENGINE && typeof QUALITY_ENGINE.createQualityAssessment === 'function') {
-    const normalized = QUALITY_ENGINE.createQualityAssessment(record, {
-      id: assessment.id || `qa-${recordId}`,
-      projectId: currentProjectId || assessment.project_id || assessment.projectId || null,
-      recordId,
-      status: assessment.status,
-      domainScores: assessment.domain_scores || assessment.domainScores || [],
-      overallRisk: assessment.overall_risk || assessment.overallRisk,
-      overallJudgement: assessment.overall_judgement || assessment.overallJudgement,
-      evidenceAdjustments: assessment.evidence_adjustments || assessment.evidenceAdjustments || [],
-      evidenceFinal: assessment.evidence_final || assessment.evidenceFinal,
-      overrideReason: assessment.override_reason || assessment.overrideReason || '',
-      reviewerId: assessment.reviewer_id || assessment.reviewerId || '',
-      notes: assessment.notes || '',
-      updatedAt: assessment.updated_at || assessment.updatedAt,
-    });
-
-    return {
-      ...normalized,
-      reviewer_assessments: preserveQualityReviewerAssessments(assessment),
-    };
-  }
-
-  return {
-    ...assessment,
-    id: assessment.id || `qa-${recordId}`,
-    project_id: currentProjectId || assessment.project_id || assessment.projectId || null,
-    record_id: recordId,
-    title: assessment.title || getQualitySourceField(record, ['title', 'TI', 'T1', 'dc:title', 'dcterms:title']) || recordId,
-    abstract: assessment.abstract || getQualitySourceField(record, ['abstract', 'AB', 'N2', 'dcterms:abstract', 'dc:description', 'Abstract Note', 'Notes']),
-    publication_type: assessment.publication_type || getQualitySourceField(record, ['publication_type', 'type', 'TY', 'PT', 'z:itemType']),
-  };
+    return QUALITY_ENGINE?.restoreQualityAssessment
+      ? QUALITY_ENGINE.restoreQualityAssessment(record, stored, index) : stored;
+  }).filter(Boolean);
 }
 
 function prepareQualityAssessmentShell(options = {}) {
@@ -623,40 +549,27 @@ function prepareQualityAssessmentShell(options = {}) {
   const includedRecords = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
 
   if (!FEATURE_FLAGS.ENABLE_QUALITY_ASSESSMENT || includedRecords.length === 0) {
-    qualityAssessments = [];
     renderQualityAssessmentShell();
-    return qualityAssessments;
+    return [];
   }
 
-  const existing = new Map(
-    normalizeQualityAssessmentsState(qualityAssessments).map((assessment) => [
-      String(assessment.record_id),
-      assessment,
-    ])
-  );
-
-  qualityAssessments = includedRecords.map((record, index) => {
-    const recordId = buildQualityRecordId(record, index);
-    const fromState = existing.get(recordId);
-    if (fromState) {
-      return rehydrateQualityAssessmentFromSourceRecord(record, fromState, index);
-    }
-
-    return createQualityAssessmentShellRecord(record, index);
-  });
+  const active = getActiveQualityAssessments(includedRecords, true);
+  const activeIds = new Set(active.map((entry) => String(entry.record_id)));
+  const retained = qualityAssessments.filter((entry) => !activeIds.has(String(entry.record_id || entry.recordId)));
+  qualityAssessments = active.concat(retained);
 
   if (persist && typeof appendAuditEventsSafe === 'function') {
     const qualityEvents = [{
       eventType: 'quality_appraisal_started',
       recordId: '',
       after: {
-        assessmentCount: qualityAssessments.length,
+        assessmentCount: active.length,
       },
       source: 'system',
       metadata: {
         includedCount: includedRecords.length,
       },
-    }].concat(qualityAssessments.map((assessment) => ({
+    }].concat(active.map((assessment) => ({
       eventType: 'quality_appraisal_updated',
       recordId: String(assessment.record_id || ''),
       after: {
@@ -664,7 +577,7 @@ function prepareQualityAssessmentShell(options = {}) {
         studyDesign: assessment.study_design || '',
         toolFamily: assessment.tool_family || '',
         domainCount: Array.isArray(assessment.domain_scores) ? assessment.domain_scores.length : 0,
-        evidenceInitial: assessment.evidence_initial || '',
+        designSource: assessment.design_source || 'legacy_unverified',
       },
       source: 'system',
       metadata: {
@@ -679,10 +592,10 @@ function prepareQualityAssessmentShell(options = {}) {
   renderQualityAssessmentShell();
 
   if (!silent) {
-    showToast(`已准备 ${qualityAssessments.length} 条质量评价记录`, 'success');
+    showToast(`已准备 ${active.length} 条质量评价记录`, 'success');
   }
 
-  return qualityAssessments;
+  return active;
 }
 
 function getQualityDisplayLabel(labelGroup, value, lang) {
@@ -783,7 +696,7 @@ function getQualityAssessmentInputId(recordId, field) {
 
 function readQualityInputValue(id) {
   const element = document.getElementById(id);
-  return element ? String(element.value || '').trim() : '';
+  return element ? String(element.value ?? '') : '';
 }
 
 function findQualityAssessmentIndex(recordId) {
@@ -800,6 +713,9 @@ function cloneQualityAssessmentForAudit(assessment) {
     assessmentId: assessment.assessment_id || assessment.id || '',
     recordId: assessment.record_id || '',
     status: assessment.status || '',
+    studyDesign: assessment.study_design || '',
+    designSource: assessment.design_source || '',
+    appraisalSource: assessment.appraisal_source || '',
     overallJudgement: assessment.overall_judgement || '',
     domainScores: Array.isArray(assessment.domain_scores)
       ? assessment.domain_scores.map((domain) => ({
@@ -828,25 +744,29 @@ function getReviewerSlotFromRole(role) {
 }
 
 function normalizeFulltextSelection(value) {
-  if (DUAL_REVIEW_ENGINE && typeof DUAL_REVIEW_ENGINE.normalizeReviewSelection === 'function') {
-    return DUAL_REVIEW_ENGINE.normalizeReviewSelection(value);
-  }
-
-  const rawValue = String(value || '').trim();
-  if (rawValue === '__uncertain__') {
-    return { decision: 'uncertain', exclusionReason: '', originalValue: rawValue };
-  }
-  if (!rawValue) {
-    return { decision: 'include', exclusionReason: '', originalValue: rawValue };
-  }
-  return { decision: 'exclude', exclusionReason: rawValue, originalValue: rawValue };
+  return DUAL_REVIEW_ENGINE?.normalizeReviewSelection(value, { exclusionReasons })
+    || { decision: 'pending', exclusionReason: '', originalValue: '' };
 }
 
 function getFulltextSelectValueFromDecision(decisionInput) {
-  const decision = String(decisionInput?.decision || decisionInput?.human_decision || '').trim();
+  const decision = decisionInput?.decision || decisionInput?.human_decision;
+  if (decision === 'include') return '__include__';
+  if (decision === 'not_retrieved') return '__not_retrieved__';
   if (decision === 'uncertain') return '__uncertain__';
-  if (decision === 'exclude') return String(decisionInput?.exclusionReason || decisionInput?.exclusion_reason || decisionInput?.originalValue || '').trim() || '其他';
+  if (decision === 'exclude') return String(decisionInput.metadata?.originalReason
+    || decisionInput.exclusionReason || decisionInput.exclusion_reason || '其他').trim();
   return '';
+}
+
+function getScreeningDecisionOptions() {
+  return { projectId: currentProjectId || '', reviewMode: isDualReviewMode ? 'dual' : 'single', stage: 'full_text' };
+}
+
+function getCurrentFulltextReviewStates() {
+  const records = getFulltextReviewRecordsForConflictState();
+  return DUAL_REVIEW_ENGINE?.deriveScreeningStates(screeningDecisions, records, {
+    ...getScreeningDecisionOptions(), restrictToRecords: true,
+  }) || [];
 }
 
 function getReviewerLabelForSlot(slot) {
@@ -861,117 +781,100 @@ function getAuditRecordIndexMap(records) {
   return map;
 }
 
-function syncDualReviewResultsFromDecisions() {
-  if (!DUAL_REVIEW_ENGINE || !Array.isArray(screeningDecisions)) return dualReviewResults;
-  const currentFinal = dualReviewResults?.final || {};
-
-  const latest = DUAL_REVIEW_ENGINE.getLatestScreeningDecisions(screeningDecisions);
-  const recordIndexMap = getAuditRecordIndexMap(screeningResults?.included || []);
-  const next = { A: {}, B: {}, final: { ...currentFinal } };
-
-  latest
-    .filter((decision) => decision.stage === 'full_text')
-    .forEach((decision) => {
-      const index = recordIndexMap.get(decision.recordId);
-      if (!Number.isFinite(index)) return;
-
-      if (DUAL_REVIEW_ENGINE.isResolverDecision(decision)) {
-        next.final[index] = {
-          finalDecision: getFulltextSelectValueFromDecision(decision),
-          decision: decision.decision,
-          exclusionReason: decision.exclusionReason,
-          discussion: decision.notes || decision.metadata?.resolutionNote || '',
-          reviewerAOriginal: decision.metadata?.reviewerA?.exclusionReason || decision.metadata?.reviewerA?.decision || '',
-          reviewerBOriginal: decision.metadata?.reviewerB?.exclusionReason || decision.metadata?.reviewerB?.decision || '',
-          resolvedBy: decision.reviewerId || 'resolver_1',
-          timestamp: decision.updatedAt || decision.decidedAt || '',
-        };
-        return;
-      }
-
-      const slot = DUAL_REVIEW_ENGINE.getReviewerSlot(decision.reviewerId);
-      if (slot !== 'A' && slot !== 'B') return;
+function syncDualReviewResultsFromDecisions(states = getCurrentFulltextReviewStates()) {
+  const next = { A: {}, B: {}, final: {} };
+  states.forEach((state, index) => {
+    for (const slot of ['A', 'B']) {
+      const decision = state['reviewer' + slot];
+      if (!decision) continue;
       next[slot][index] = {
         decision: getFulltextSelectValueFromDecision(decision),
         normalizedDecision: decision.decision,
         exclusionReason: decision.exclusionReason,
-        timestamp: decision.updatedAt || decision.decidedAt || '',
+        timestamp: decision.updatedAt,
         reviewer: decision.reviewerId,
       };
-    });
-
-  dualReviewResults = next;
-  return dualReviewResults;
-}
-
-function getReviewerDecisionEntry(slot, index) {
-  syncDualReviewResultsFromDecisions();
-  return dualReviewResults?.[slot]?.[index] || null;
-}
-
-function recordFulltextReviewerDecision(index, rawValue, options = {}) {
-  if (!screeningResults || !Array.isArray(screeningResults.included)) return null;
-  const record = screeningResults.included[index];
-  if (!record) return null;
-
-  const slot = options.slot || getReviewerSlotFromRole(currentUserSession?.role);
-  const reviewerId = options.reviewerId || (slot === 'B' ? 'reviewer_B' : 'reviewer_A');
-  const selection = normalizeFulltextSelection(rawValue);
-  const timestamp = new Date().toISOString();
-  const entry = {
-    decision: selection.originalValue,
-    normalizedDecision: selection.decision,
-    exclusionReason: selection.exclusionReason,
-    timestamp,
-    reviewer: reviewerId,
-  };
-  const recordId = getRecordAuditId(record, index);
-
-  if (!dualReviewResults[slot]) dualReviewResults[slot] = {};
-  dualReviewResults[slot][index] = entry;
-
-  if (currentUserSession && projectData) {
-    if (!projectData.reviewDecisions) projectData.reviewDecisions = {};
-    if (!projectData.reviewDecisions[currentUserSession.role]) {
-      projectData.reviewDecisions[currentUserSession.role] = {};
     }
-    projectData.reviewDecisions[currentUserSession.role][index] = {
-      decision: selection.originalValue,
-      normalizedDecision: selection.decision,
-      exclusionReason: selection.exclusionReason,
-      timestamp,
-      reviewer: currentUserSession.username || reviewerId,
-      reviewerId,
-      recordId,
+    const resolver = state.resolverDecision;
+    if (resolver) next.final[index] = {
+      finalDecision: getFulltextSelectValueFromDecision(resolver),
+      decision: resolver.decision,
+      exclusionReason: resolver.exclusionReason,
+      discussion: resolver.notes,
+      resolvedBy: resolver.reviewerId,
+      timestamp: resolver.updatedAt,
+    };
+  });
+  dualReviewResults = next;
+  return next;
+}
+
+// Only an explicit input change (or a user-selected batch) writes a vote.
+// Clearing a previous vote is a dated pending revision, so a later bundle can retract it.
+function recordFulltextReviewerDecision(index, rawValue, options = {}) {
+  const record = getFulltextReviewRecordsForConflictState()[index];
+  if (!record || !DUAL_REVIEW_ENGINE) return null;
+  const recordId = getRecordAuditId(record, index);
+  const slot = isDualReviewMode ? getReviewerSlotFromRole(currentUserSession?.role) : '';
+  const reviewerId = slot ? `reviewer_${slot}` : 'reviewer_1';
+  if (screeningResults.reviewerSeedSlot && screeningResults.reviewerSeedSlot !== slot) return null;
+  const selection = normalizeFulltextSelection(rawValue);
+  if (selection.decision === 'pending' && selection.originalValue !== '') return null;
+  const before = screeningDecisions.find(row => row.recordId === recordId && row.stage === 'full_text'
+    && row.reviewerId === reviewerId && (!row.projectId || row.projectId === currentProjectId));
+  if (!before && selection.decision === 'pending') return null;
+
+  const decision = upsertScreeningDecisionSafe({
+    recordId,
+    stage: 'full_text',
+    decision: selection.decision,
+    exclusionReason: normalizeAuditExclusionReason(selection.exclusionReason),
+    reviewerId, conflictStatus: 'none', source: 'human', notes: selection.exclusionReason,
+    metadata: {
+      originalReason: selection.exclusionReason, originalSelection: selection.originalValue,
+      reviewIndex: index, reviewerSlot: slot, reviewMode: isDualReviewMode ? 'dual' : 'single',
+      revision: (Number(before?.metadata?.revision) || 0) + 1,
+    },
+  }, { persist: false });
+  if (!decision) return null;
+  screeningResults.reviewFinalization = null;
+  if (!isDualReviewMode && screeningResults.manualReviewDraft) delete screeningResults.manualReviewDraft[index];
+  if (currentUserSession && projectData) {
+    projectData.reviewDecisions ||= {};
+    const role = currentUserSession.role;
+    projectData.reviewDecisions[role] ||= {};
+    projectData.reviewDecisions[role][index] = {
+      decision: selection.originalValue, normalizedDecision: selection.decision,
+      exclusionReason: selection.exclusionReason, timestamp: decision.updatedAt, reviewerId, recordId,
     };
   }
+  const event = {
+    eventType: 'manual_screening_decision', recordId, stage: 'full_text',
+    before: before || null, after: decision, reason: decision.exclusionReason,
+    source: 'human', metadata: { reviewerId, revision: decision.metadata.revision },
+  };
+  if (options.events) options.events.push(event);
+  else appendAuditEventsSafe(event, { persist: false });
+  return decision;
+}
 
-  if (typeof upsertScreeningDecisionSafe === 'function') {
-    upsertScreeningDecisionSafe({
-      recordId,
-      stage: 'full_text',
-      decision: selection.decision,
-      exclusionReason: normalizeAuditExclusionReason(selection.exclusionReason),
-      reviewerId,
-      conflictStatus: 'none',
-      source: 'human',
-      notes: selection.exclusionReason,
-      metadata: {
-        originalReason: selection.exclusionReason,
-        originalSelection: selection.originalValue,
-        reviewIndex: index,
-        reviewerSlot: slot,
-      },
-    }, { persist: false });
-  }
-
-  return entry;
+function submitFulltextDecisions(indexes) {
+  const events = [];
+  indexes.forEach(index => {
+    const select = document.getElementById(`exclude-${index}`);
+    if (select) recordFulltextReviewerDecision(index, select.value, { events });
+  });
+  if (!events.length) return;
+  appendAuditEventsSafe(events, { persist: false });
+  updateFulltextStats({ auditNewConflicts: true });
+  persistCurrentProjectState();
 }
 
 function getQualityReviewConflictInputs() {
   const rows = [];
+  const includedIds = new Set((screeningResults?.included || []).map(getRecordAuditId));
   (Array.isArray(qualityAssessments) ? qualityAssessments : []).forEach((assessment) => {
-    if (!assessment || typeof assessment !== 'object') return;
+    if (!assessment || !includedIds.has(String(assessment.record_id || assessment.recordId))) return;
 
     const reviewerAssessments = assessment.reviewer_assessments && typeof assessment.reviewer_assessments === 'object'
       ? assessment.reviewer_assessments
@@ -1004,31 +907,25 @@ function getQualityConflictIndexMap() {
 }
 
 function getFulltextReviewRecordsForConflictState() {
+  if (Array.isArray(screeningResults?.fulltextRecords)) return screeningResults.fulltextRecords;
   const included = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
   const excluded = Array.isArray(screeningResults?.excluded)
-    ? screeningResults.excluded.filter((record) => record && record._exclude_stage === 'fulltext')
+    ? screeningResults.excluded.filter(record => ['fulltext', 'not_retrieved'].includes(record?._exclude_stage))
     : [];
-  return included.concat(excluded);
+  return included.concat(excluded, screeningResults?.notRetrieved || []);
 }
 
 function refreshDualReviewConflictState(options = {}) {
   if (!DUAL_REVIEW_ENGINE) return dualReviewConflictState;
-
   const records = getFulltextReviewRecordsForConflictState();
-  const screeningConflicts = DUAL_REVIEW_ENGINE.buildScreeningConflictQueue(screeningDecisions, records);
+  const screeningStates = options.screeningStates || getCurrentFulltextReviewStates();
+  const scope = { screeningStates };
+  const screeningConflicts = DUAL_REVIEW_ENGINE.buildScreeningConflictQueue(screeningDecisions, records, scope);
   const qualityConflicts = DUAL_REVIEW_ENGINE.buildQualityConflictQueue(getQualityReviewConflictInputs());
-  const pendingScreeningConflicts = screeningConflicts.filter((conflict) => conflict.status !== 'resolved');
-  const screeningPairs = typeof DUAL_REVIEW_ENGINE.buildScreeningAgreementPairs === 'function'
-    ? DUAL_REVIEW_ENGINE.buildScreeningAgreementPairs(screeningDecisions, records)
-    : [];
-  const agreementMetrics = screeningPairs.length > 0
-    ? (typeof DUAL_REVIEW_ENGINE.calculateScreeningAgreementMetrics === 'function'
-      ? DUAL_REVIEW_ENGINE.calculateScreeningAgreementMetrics(screeningDecisions, records)
-      : DUAL_REVIEW_ENGINE.calculateAgreementMetrics(
-        screeningPairs.map((pair) => pair.reviewerA),
-        screeningPairs.map((pair) => pair.reviewerB)
-      ))
-    : null;
+  const pendingScreeningConflicts = screeningConflicts.filter(conflict => !conflict.pendingReview && conflict.status !== 'resolved');
+  const screeningPairs = DUAL_REVIEW_ENGINE.buildScreeningAgreementPairs(screeningDecisions, records, scope);
+  const agreementMetrics = screeningPairs.length
+    ? DUAL_REVIEW_ENGINE.calculateScreeningAgreementMetrics(screeningDecisions, records, scope) : null;
   const exportGate = DUAL_REVIEW_ENGINE.buildExportGateStatus({ screeningConflicts, qualityConflicts });
 
   dualReviewConflictState = {
@@ -1043,11 +940,13 @@ function refreshDualReviewConflictState(options = {}) {
     const existingDetected = new Set(
       auditEvents
         .filter((event) => event?.eventType === 'review_conflict_detected')
-        .map((event) => event?.payload?.conflictId || event?.after?.conflictId || event?.metadata?.conflictId)
+        .map((event) => event?.metadata?.conflictRevision || event?.after?.conflictId || event?.metadata?.conflictId)
         .filter(Boolean)
     );
+    const revision = conflict => JSON.stringify([conflict.conflictId, ...[conflict.reviewerA, conflict.reviewerB]
+      .map(d => [d.decisionId, d.updatedAt, d.metadata?.revision])]);
     const events = pendingScreeningConflicts
-      .filter((conflict) => !existingDetected.has(conflict.conflictId))
+      .filter((conflict) => !existingDetected.has(revision(conflict)))
       .map((conflict) => ({
         eventType: 'review_conflict_detected',
         recordId: conflict.recordId,
@@ -1062,6 +961,7 @@ function refreshDualReviewConflictState(options = {}) {
         metadata: {
           conflictId: conflict.conflictId,
           conflictType: conflict.conflictType,
+          conflictRevision: revision(conflict),
           schemaVersion: conflict.schemaVersion,
         },
       }));
@@ -1073,10 +973,32 @@ function refreshDualReviewConflictState(options = {}) {
 
 function getUnresolvedConflictGateStatus() {
   return refreshDualReviewConflictState().exportGate || {
-    hasUnresolvedConflicts: false,
-    unresolvedConflictCount: 0,
-    warnings: [],
+    hasUnresolvedConflicts: false, unresolvedConflictCount: 0, canFinalize: false, warnings: [],
   };
+}
+
+// Final downloads must refer to the same submitted review set, not the current DOM or a stale cache.
+function fulltextReviewFingerprint(states) {
+  const active = states.flatMap(state =>
+    [state.singleDecision, state.reviewerA, state.reviewerB, state.resolverDecision].filter(Boolean));
+  return REVIEWER_BUNDLE_ENGINE?.buildDecisionsHash(active, {
+    ...getScreeningDecisionOptions(), recordIds: states.map(state => state.recordId),
+  });
+}
+
+function canExportFinalResults(options = {}) {
+  const states = getCurrentFulltextReviewStates();
+  const gate = getUnresolvedConflictGateStatus();
+  const eligible = Boolean(screeningResults?.reviewFinalization && !screeningResults.reviewerSeedSlot
+    && gate.canFinalize && states.length === getFulltextReviewRecordsForConflictState().length
+    && states.every(row => row.effectiveDecision)
+    && screeningResults.reviewFinalization === fulltextReviewFingerprint(states));
+  if (!eligible && !options.silent) {
+    showToast(document.documentElement.lang === 'en'
+      ? 'Draft only. Complete full-text review, resolve conflicts and finalize in Step 4 before exporting results.'
+      : '当前仅可导出进度或备份。请在第 4 步补齐全文决定、处理分歧并点击完成复核，再导出正式结果。', 'warning');
+  }
+  return eligible;
 }
 
 function recordConflictGateAuditEvent(eventType, type, gate, options = {}) {
@@ -1104,13 +1026,18 @@ function recordConflictGateAuditEvent(eventType, type, gate, options = {}) {
 }
 
 function maybeWarnUnresolvedConflictsBeforeExport(type) {
-  if (!DUAL_REVIEW_ENGINE) return true;
   const finalExportTypes = new Set(V25_FINAL_CONFLICT_GATED_EXPORT_TYPES);
   const evidenceExportTypes = new Set(V25_CONFLICT_EVIDENCE_EXPORT_TYPES);
   if (!finalExportTypes.has(type) && !evidenceExportTypes.has(type)) return true;
 
   const gate = getUnresolvedConflictGateStatus();
-  if (!gate.hasUnresolvedConflicts) return true;
+  if (!gate.hasUnresolvedConflicts) {
+    if (finalExportTypes.has(type)) return canExportFinalResults();
+    if (gate.pendingReviewCount) {
+      showToast(document.documentElement.lang === 'en' ? 'Review in progress. Audit evidence only.' : '复核尚未完成，此文件仅为进度与审计证据。', 'warning');
+    }
+    return true;
+  }
 
   if (finalExportTypes.has(type)) {
     const message = `仍有 ${gate.unresolvedConflictCount} 个未解决的双审冲突。V2.5 已阻止最终结果导出；请先解决冲突，或导出 dual_review_conflicts.csv / dual_review_agreement.json 作为冲突证据。`;
@@ -1127,29 +1054,28 @@ function maybeWarnUnresolvedConflictsBeforeExport(type) {
 }
 
 function upsertImportJobState(importJob, options = {}) {
-  const { persist = true, render = true } = options;
+  const { persist = true, render = true, jobs = importJobs } = options;
   const normalized = normalizeImportJobsState([importJob])[0];
-  const existingIndex = importJobs.findIndex((job) => job.id === normalized.id);
+  const existingIndex = jobs.findIndex((job) => job.id === normalized.id);
 
   if (existingIndex >= 0) {
-    importJobs.splice(existingIndex, 1, normalized);
+    jobs.splice(existingIndex, 1, normalized);
   } else {
-    importJobs.push(normalized);
+    jobs.push(normalized);
   }
 
-  if (render) renderImportJobShell();
+  if (render) renderImportJobShell(jobs);
   if (persist) persistCurrentProjectState();
 
   return normalized;
 }
 
-function renderImportJobShell() {
+function renderImportJobShell(items = importJobs) {
   const summaryEl = document.getElementById('importJobSummary');
   const listEl = document.getElementById('importJobList');
   if (!summaryEl || !listEl) return;
 
-  importJobs = normalizeImportJobsState(importJobs);
-  const jobs = importJobs.slice();
+  const jobs = normalizeImportJobsState(items);
 
   if (jobs.length === 0) {
     summaryEl.innerHTML = '<span class="zh">当前还没有导入任务。</span><span class="en">There are no import jobs yet.</span>';
@@ -1202,51 +1128,37 @@ function renderImportJobShell() {
   }
 }
 
-function renderQualityAssessmentShell() {
+function renderQualityAssessmentShell(pageIndex) {
   const queueEl = document.getElementById('qualityAssessmentQueue');
   const summaryEl = document.getElementById('qualityAssessmentSummary');
   if (!queueEl || !summaryEl) return;
 
-  qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
   const includedRecords = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
-  if (includedRecords.length > 0 && qualityAssessments.length > 0) {
-    const sourceRecordMap = new Map(
-      includedRecords.map((record, index) => [buildQualityRecordId(record, index), { record, index }])
-    );
-
-    qualityAssessments = qualityAssessments.map((assessment, index) => {
-      const recordId = String(assessment.record_id || assessment.recordId || '');
-      const source = sourceRecordMap.get(recordId);
-      return source
-        ? rehydrateQualityAssessmentFromSourceRecord(source.record, assessment, source.index)
-        : assessment;
-    });
-  }
-
+  const active = getActiveQualityAssessments(includedRecords);
   const summary = QUALITY_ENGINE && typeof QUALITY_ENGINE.summarizeQualityAssessments === 'function'
-    ? QUALITY_ENGINE.summarizeQualityAssessments(qualityAssessments, includedRecords)
+    ? QUALITY_ENGINE.summarizeQualityAssessments(active, includedRecords)
     : {
       totalIncluded: includedRecords.length,
-      byStatus: { not_started: qualityAssessments.length, in_progress: 0, completed: 0 },
+      byStatus: { not_started: active.length, in_progress: 0, completed: 0 },
       completedAssessments: 0,
-      missingAssessments: Math.max(includedRecords.length - qualityAssessments.length, 0),
+      missingAssessments: Math.max(includedRecords.length - active.length, 0),
       byToolFamily: {},
-      byEvidence: {},
+      byAppraisalSource: {},
     };
 
   updateQualityAssessmentCounters(summary);
 
   if (!screeningResults || includedRecords.length === 0) {
-    queueEl.innerHTML = '<span class="zh">完成全文复核后，这里会出现待评价研究队列。</span><span class="en">The included-study queue appears here after full-text review.</span>';
-    summaryEl.innerHTML = '<span class="zh">当前还没有可评价研究。</span><span class="en">There are no included studies to assess yet.</span>';
+    queueEl.innerHTML = '<span class="zh">完成全文复核后，这里会出现待评价的报告。</span><span class="en">Included reports appear after full-text review.</span>';
+    summaryEl.innerHTML = '<span class="zh">当前还没有可评价的报告。</span><span class="en">There are no included reports to assess yet.</span>';
     if (typeof applyLangVisibility === 'function') {
       applyLangVisibility();
     }
     return;
   }
 
-  if (qualityAssessments.length === 0) {
-    queueEl.innerHTML = '<span class="zh">点击上方“生成质量评价队列”后，这里会列出纳入研究及其建议研究设计。</span><span class="en">Click "Prepare quality queue" to list included studies and suggested study designs here.</span>';
+  if (active.length === 0) {
+    queueEl.innerHTML = '<span class="zh">点击上方“生成质量评价队列”后，这里会列出纳入报告和候选研究设计。</span><span class="en">Click "Prepare quality queue" to list included reports and design hints here.</span>';
     summaryEl.innerHTML = '<span class="zh">当前尚未生成质量评价条目。</span><span class="en">No quality-assessment entries have been prepared yet.</span>';
     if (typeof applyLangVisibility === 'function') {
       applyLangVisibility();
@@ -1256,13 +1168,17 @@ function renderQualityAssessmentShell() {
 
   const qualityConflictIndexMap = getQualityConflictIndexMap();
 
-  queueEl.innerHTML = qualityAssessments
-    .slice(0, 8)
+  const pageSize = 8;
+  const pageCount = Math.ceil(active.length / pageSize);
+  const page = Math.min(Math.max(Number(pageIndex ?? queueEl.dataset.page) || 0, 0), pageCount - 1);
+  queueEl.dataset.page = String(page);
+  queueEl.innerHTML = active
+    .slice(page * pageSize, (page + 1) * pageSize)
     .map((assessment) => {
       const recordId = String(assessment.record_id || '');
-      const domains = Array.isArray(assessment.domain_scores) ? assessment.domain_scores : [];
+      const domains = Array.isArray(assessment.domain_scores) ? assessment.domain_scores.filter(Boolean) : [];
       const domainRows = domains.map((domain) => {
-        const domainId = domain.domain_id || domain.domain || domain.label || '';
+        const domainId = domain.domain_id || domain.domain || domain.id || domain.name || domain.label || '';
         const judgementId = getQualityDomainInputId(recordId, domainId, 'judgement');
         const quoteId = getQualityDomainInputId(recordId, domainId, 'quote');
         const noteId = getQualityDomainInputId(recordId, domainId, 'note');
@@ -1276,19 +1192,23 @@ function renderQualityAssessmentShell() {
             <label>
               <span class="zh">领域判断</span><span class="en">Domain judgement</span>
               <select id="${judgementId}" class="form-input quality-domain-select">
-                ${getQualityJudgementOptions(domain.judgement || 'not_assessed')}
+                ${getQualityJudgementOptions(domain.judgement || domain.score || domain.value || 'not_assessed')}
               </select>
             </label>
             <label>
               <span class="zh">支持性原文 / 页码</span><span class="en">Supporting quote / page</span>
-              <textarea id="${quoteId}" class="form-input quality-domain-textarea" rows="2" placeholder="原文证据或页码">${escapeShellText(domain.supporting_quote || '')}</textarea>
+              <textarea id="${quoteId}" class="form-input quality-domain-textarea" rows="2" placeholder="原文证据或页码">${escapeShellText(domain.supporting_quote || domain.supportingQuote || domain.quote || '')}</textarea>
             </label>
             <label>
               <span class="zh">审稿备注</span><span class="en">Reviewer note</span>
-              <textarea id="${noteId}" class="form-input quality-domain-textarea" rows="2" placeholder="判断理由、待确认信息或分歧点">${escapeShellText(domain.reviewer_note || '')}</textarea>
+              <textarea id="${noteId}" class="form-input quality-domain-textarea" rows="2" placeholder="判断理由、待确认信息或分歧点">${escapeShellText(domain.reviewer_note || domain.reviewerNote || domain.note || domain.notes || '')}</textarea>
             </label>
           </div>
         `;
+      }).join('');
+      const designOptions = Object.keys(QUALITY_DISPLAY_LABELS.studyDesign).map((key) => {
+        const selected = assessment.design_source === 'human' && key === assessment.study_design;
+        return `<option value="${key}" ${selected ? 'selected' : ''}>${escapeShellText(getQualityDisplayLabel('studyDesign', key, 'zh'))} / ${escapeShellText(getQualityDisplayLabel('studyDesign', key, 'en'))}</option>`;
       }).join('');
       const overallId = getQualityAssessmentInputId(recordId, 'overall');
       const statusId = getQualityAssessmentInputId(recordId, 'status');
@@ -1312,9 +1232,12 @@ function renderQualityAssessmentShell() {
           </span>
         </div>
         <div class="quality-assessment-meta">
-          ${renderQualityMetaPill('研究设计', 'Design', 'studyDesign', assessment.study_design)}
-          ${renderQualityMetaPill('评价工具', 'Tool', 'toolFamily', assessment.tool_family)}
-          ${renderQualityMetaPill('证据基线', 'Evidence baseline', 'evidence', assessment.evidence_initial)}
+          ${renderQualityMetaPill('候选设计', 'Design hint', 'studyDesign', assessment.design_candidate)}
+          ${assessment.design_source !== 'rule_candidate' ? renderQualityMetaPill('记录设计', 'Recorded design', 'studyDesign', assessment.study_design) : ''}
+          ${renderQualityMetaPill('设计来源', 'Design source', 'provenance', assessment.design_source)}
+          ${renderQualityMetaPill('参考工具', 'Tool suggestion', 'toolFamily', assessment.tool_family)}
+          ${renderQualityMetaPill('本篇评价', 'Report appraisal', 'provenance', assessment.appraisal_source)}
+          ${assessment.certainty_source && assessment.certainty_source !== 'not_assessed' ? '<span class="zh">保留原记录的等级，需核对；不作为 GRADE。</span><span class="en">Prior rating retained for review, not used as GRADE.</span>' : ''}
         </div>
         <div class="muted-text" style="margin-top: 8px;">
           <span class="zh">模板 ${escapeShellText(assessment.template_id || 'generic_quality_shell_v24_alpha')}，领域 ${Array.isArray(assessment.domain_scores) ? assessment.domain_scores.length : 0} 项。</span>
@@ -1326,6 +1249,13 @@ function renderQualityAssessmentShell() {
             <span class="en">Edit domain judgements and evidence</span>
           </summary>
           <div class="quality-editor-body">
+            <label>
+              <span class="zh">人工确认设计（可留空；已有领域记录不会自动切换模板）</span>
+              <span class="en">Confirm design (optional; existing domain entries keep their template)</span>
+              <select id="${getQualityAssessmentInputId(recordId, 'design')}" class="form-input">
+                <option value="">待核对 / Pending</option>${designOptions}
+              </select>
+            </label>
             <div class="quality-editor-toolbar">
               <label>
                 <span class="zh">总体判断</span><span class="en">Overall judgement</span>
@@ -1358,8 +1288,16 @@ function renderQualityAssessmentShell() {
     })
     .join('');
 
+  if (pageCount > 1) {
+    queueEl.insertAdjacentHTML('beforeend', `
+      <p><span class="zh">换页前请保存当前评价。</span><span class="en">Save your appraisal before changing pages.</span></p>
+      <button type="button" class="btn btn-secondary" onclick="renderQualityAssessmentShell(${page - 1})" ${page === 0 ? 'disabled' : ''}>上一页 / Previous</button>
+      ${page + 1} / ${pageCount}
+      <button type="button" class="btn btn-secondary" onclick="renderQualityAssessmentShell(${page + 1})" ${page === pageCount - 1 ? 'disabled' : ''}>下一页 / Next</button>`);
+  }
   const toolFamilyEntries = Object.entries(summary.byToolFamily || {});
-  const evidenceEntries = Object.entries(summary.byEvidence || {});
+  const sourceEntries = Object.entries(summary.byAppraisalSource || {});
+  const gradeNA = !summary.missingAssessments && active.every((entry) => QUALITY_ENGINE?.isGradeNotApplicable?.(entry));
 
   summaryEl.innerHTML = `
     <div class="muted-text">
@@ -1372,8 +1310,18 @@ function renderQualityAssessmentShell() {
       <div class="quality-summary-list">${renderQualityDistribution(toolFamilyEntries, 'toolFamily')}</div>
     </div>
     <div class="quality-summary-block">
-      <strong><span class="zh">证据等级分布</span><span class="en">Evidence levels</span></strong>
-      <div class="quality-summary-list">${renderQualityDistribution(evidenceEntries, 'evidence')}</div>
+      <strong><span class="zh">评价来源</span><span class="en">Appraisal source</span></strong>
+      <div class="quality-summary-list">${renderQualityDistribution(sourceEntries, 'provenance')}</div>
+      <p><span class="zh">GRADE 针对同一结局的证据总体。请在导出的结局表中另行评价，不从研究设计或单篇偏倚风险推算。</span>
+      <span class="en">Assess GRADE separately for the body of evidence for each outcome. Neither a design hint nor an individual risk judgement sets the rating.</span></p>
+      <label for="quality-grade-applicability"><span class="zh">本综述的 GRADE 适用性</span><span class="en">GRADE for this review</span></label>
+      <select id="quality-grade-applicability" class="form-input">
+        <option value="not_assessed">待评 / Not assessed</option>
+        <option value="not_applicable" ${gradeNA ? 'selected' : ''}>不适用 / N/A</option>
+      </select>
+      <button id="quality-grade-save" type="button" class="btn btn-secondary" onclick="saveQualityGradeApplicability()" ${summary.missingAssessments ? 'disabled' : ''}>
+        <span class="zh">保存适用性</span><span class="en">Save applicability</span>
+      </button>
     </div>
   `;
 
@@ -1382,11 +1330,32 @@ function renderQualityAssessmentShell() {
   }
 }
 
+function saveQualityGradeApplicability() {
+  const value = readQualityInputValue('quality-grade-applicability');
+  const active = getActiveQualityAssessments(screeningResults?.included);
+  if (!['not_assessed', 'not_applicable'].includes(value) || !active.length || active.length !== screeningResults.included.length) return;
+  const ids = new Set(active.map((entry) => entry.record_id));
+  const reviewerId = getCurrentReviewerId();
+  const updatedAt = new Date().toISOString();
+  qualityAssessments = qualityAssessments.map((entry) => ids.has(entry.record_id) ? {
+    ...entry, grade_applicability: value, grade_applicability_source: 'human',
+    grade_reviewer_id: reviewerId, grade_updated_at: updatedAt,
+  } : entry);
+  appendAuditEventsSafe({
+    eventType: 'quality_appraisal_updated', source: 'human', recordId: '',
+    after: { gradeApplicability: value, reviewerId },
+    metadata: { editor: 'review_grade_applicability', recordIds: Array.from(ids) },
+  }, { persist: false });
+  createProjectHistorySnapshot('quality_saved', 'GRADE applicability');
+  persistCurrentProjectState();
+  showToast('已记录 GRADE 适用性，不改变单篇评价。', 'success');
+}
+
 function saveQualityAssessmentEdits(recordId) {
   qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
   const index = findQualityAssessmentIndex(recordId);
 
-  if (index < 0) {
+  if (index < 0 || !document.getElementById(getQualityAssessmentInputId(recordId, 'overall'))) {
     showToast('未找到对应的质量评价记录，请重新生成队列后再试。', 'warning');
     return;
   }
@@ -1394,9 +1363,9 @@ function saveQualityAssessmentEdits(recordId) {
   const before = cloneQualityAssessmentForAudit(qualityAssessments[index]);
   const current = qualityAssessments[index];
   const reviewerId = getCurrentReviewerId();
-  const domains = Array.isArray(current.domain_scores) ? current.domain_scores : [];
-  const updatedDomains = domains.map((domain) => {
-    const domainId = domain.domain_id || domain.domain || domain.label || '';
+  const domains = Array.isArray(current.domain_scores) ? current.domain_scores.filter(Boolean) : [];
+  let updatedDomains = domains.map((domain) => {
+    const domainId = domain.domain_id || domain.domain || domain.id || domain.name || domain.label || '';
     return {
       ...domain,
       judgement: readQualityInputValue(getQualityDomainInputId(recordId, domainId, 'judgement')) || 'not_assessed',
@@ -1405,28 +1374,45 @@ function saveQualityAssessmentEdits(recordId) {
     };
   });
   const updatedAt = new Date().toISOString();
-
-  qualityAssessments[index] = {
-    ...current,
+  const design = readQualityInputValue(getQualityAssessmentInputId(recordId, 'design'));
+  const designUpdate = {};
+  if (design && Object.hasOwn(QUALITY_DISPLAY_LABELS.studyDesign, design)) {
+    Object.assign(designUpdate, { study_design: design, study_type: design, design_source: 'human', design_reviewer_id: reviewerId });
+    // An untouched rule template can switch; never discard a recorded domain.
+    const pristine = current.design_source === 'rule_candidate' && !Object.keys(current.reviewer_assessments || {}).length
+      && updatedDomains.every((domain) => domain.judgement === 'not_assessed' && !domain.supporting_quote && !domain.reviewer_note);
+    if (design !== current.study_design && pristine && QUALITY_ENGINE) {
+      const next = QUALITY_ENGINE.createQualityAssessment(current, { studyDesignFamily: design });
+      updatedDomains = next.domain_scores;
+      Object.assign(designUpdate, { tool_family: next.tool_family, template_id: next.template_id, required_fields: next.required_fields });
+    }
+  }
+  const entry = {
+    reviewer_id: reviewerId,
     domain_scores: updatedDomains,
     domains: updatedDomains,
     overall_judgement: readQualityInputValue(getQualityAssessmentInputId(recordId, 'overall')) || 'not_assessed',
     status: readQualityInputValue(getQualityAssessmentInputId(recordId, 'status')) || 'not_started',
     notes: readQualityInputValue(getQualityAssessmentInputId(recordId, 'notes')),
-    reviewer_id: reviewerId,
+    updated_at: updatedAt,
+  };
+  if (['complete', 'completed'].includes(entry.status) && (entry.overall_judgement === 'not_assessed'
+      || (entry.overall_judgement !== 'not_applicable' && updatedDomains.some((domain) => domain.judgement === 'not_assessed')))) {
+    showToast('完成前请核对总体和各领域判断，或先保存为进行中。 / Review all judgements or save in progress.', 'warning');
+    return;
+  }
+  entry.appraisal_source = entry.overall_judgement !== 'not_assessed' || updatedDomains.some((domain) => domain.judgement !== 'not_assessed')
+    ? 'human' : 'not_assessed';
+  if (entry.appraisal_source === 'human' && ['not_started', 'queued'].includes(entry.status)) entry.status = 'in_progress';
+
+  qualityAssessments[index] = {
+    ...current,
+    ...designUpdate,
+    ...entry,
     reviewer_assessments: {
       ...(current.reviewer_assessments || {}),
-      [reviewerId]: {
-        reviewer_id: reviewerId,
-        domain_scores: updatedDomains,
-        domains: updatedDomains,
-        overall_judgement: readQualityInputValue(getQualityAssessmentInputId(recordId, 'overall')) || 'not_assessed',
-        status: readQualityInputValue(getQualityAssessmentInputId(recordId, 'status')) || 'not_started',
-        notes: readQualityInputValue(getQualityAssessmentInputId(recordId, 'notes')),
-        updated_at: updatedAt,
-      },
+      [reviewerId]: entry,
     },
-    updated_at: updatedAt,
   };
   qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
   const after = cloneQualityAssessmentForAudit(qualityAssessments[index]);
@@ -1596,7 +1582,7 @@ function renderProjectHistoryPanel() {
         </div>
         <div class="muted-text" style="margin-top: 6px;">${sourceSummary}</div>
         <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
-          <button type="button" class="btn btn-secondary" onclick="restoreProjectHistorySnapshot('${escapeHTML(String(snapshot.snapshot_id || ''))}')">
+          <button type="button" class="btn btn-secondary" data-snapshot="${escapeHTML(snapshot.snapshot_id || '')}" onclick="restoreProjectHistorySnapshot(this.dataset.snapshot)">
             <span class="zh">恢复这一版</span><span class="en">Restore Snapshot</span>
           </button>
         </div>
@@ -1623,7 +1609,6 @@ function renderSourceFileHistoryPanel() {
     ${uploadedFiles.map((file) => {
       const rawName = String(file?.name || file?.file_name || 'unknown');
       const safeName = escapeHTML(rawName);
-      const quotedName = JSON.stringify(rawName);
       const count = Number(file?.recordCount || file?.record_count || 0);
       const reliabilitySummary = summarizeImportReliabilityWarnings(
         uploadedData.filter((record) => String(record?._sourceFile || '').trim() === rawName)
@@ -1642,7 +1627,7 @@ function renderSourceFileHistoryPanel() {
           </div>
           ${reliabilityText}
           <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
-            <button type="button" class="btn btn-secondary" onclick='removeSourceFileFromProject(${quotedName})'>
+            <button type="button" class="btn btn-secondary" data-source="${safeName}" onclick="removeSourceFileFromProject(this.dataset.source)">
               <span class="zh">移除来源文件</span><span class="en">Remove Source File</span>
             </button>
           </div>
@@ -1827,15 +1812,20 @@ function removeSourceFileFromProject(fileName) {
 }
 
 function restoreProjectHistorySnapshot(snapshotId) {
-  const historySnapshot = Array.isArray(projectHistory)
+  const storedSnapshot = Array.isArray(projectHistory)
     ? projectHistory.find((snapshot) => String(snapshot?.snapshot_id || '') === String(snapshotId || ''))
     : null;
-  if (!historySnapshot || !historySnapshot.state) return;
+  if (!storedSnapshot?.state) return;
+  const historySnapshot = JSON.parse(JSON.stringify(storedSnapshot));
+  if (!verifyRestoreSource(historySnapshot.state, 'Project history')) return;
 
   const shouldRestore = confirm('确定恢复到这个历史版本吗？当前未保存的变更会被覆盖。');
   if (!shouldRestore) return;
 
   const existingHistory = Array.isArray(projectHistory) ? projectHistory.slice() : [];
+  if (!Object.hasOwn(historySnapshot.state, 'legacyReviewArchive')) {
+    historySnapshot.state.legacyReviewArchive = legacyReviewArchive;
+  }
   restoreProjectState(historySnapshot.state);
   projectHistory = existingHistory;
 
@@ -1943,6 +1933,7 @@ function upsertResolvedQualityAssessment(conflict, resolverAssessment) {
   qualityAssessments[index] = {
     ...current,
     reviewer_id: resolverId,
+    appraisal_source: 'resolver',
     overall_judgement: resolverAssessment.overall_judgement,
     status: resolverAssessment.status,
     domain_scores: domainScores,
@@ -1976,7 +1967,7 @@ function updateQualityAssessmentCounters(summary) {
   if (totalEl) totalEl.textContent = summary.totalIncluded || 0;
   if (notStartedEl) notStartedEl.textContent = summary.byStatus?.not_started || 0;
   if (inProgressEl) inProgressEl.textContent = summary.byStatus?.in_progress || 0;
-  if (completedEl) completedEl.textContent = summary.byStatus?.completed || 0;
+  if (completedEl) completedEl.textContent = summary.completedAssessments || 0;
 }
 
 function escapeShellText(value) {
@@ -1988,79 +1979,34 @@ function escapeShellText(value) {
     .replace(/'/g, '&#39;');
 }
 
-// v1.3: 研究方法自动识别函数
+// Keep the screening hint consistent with the appraisal engine.
 function guessStudyDesign(record) {
-  const text = ((record.title || '') + ' ' + (record.abstract || '')).toLowerCase();
-  
-  // 随机对照试验
-  if (/randomized|randomised|随机(.{0,3})对照|双盲|三盲|单盲|rct\b/.test(text)) {
-    return '随机对照试验（RCT）';
-  }
-  
-  // 系统综述/Meta分析
-  if (/systematic review|meta-analysis|meta analysis|系统综述|荟萃分析|meta\s?分析/.test(text)) {
-    return '系统综述/Meta分析';
-  }
-  
-  // 队列研究
-  if (/cohort\s+study|cohort|prospective|队列研究|前瞻性(.{0,3})研究|回顾性(.{0,3})队列/.test(text)) {
-    return '队列研究';
-  }
-  
-  // 病例对照研究
-  if (/case[-\s]?control|病例对照/.test(text)) {
-    return '病例对照研究';
-  }
-  
-  // 横断面研究
-  if (/cross[-\s]?sectional|横断面研究|横断面调查/.test(text)) {
-    return '横断面研究';
-  }
-  
-  // 临床试验（非随机）
-  if (/clinical trial|临床试验/.test(text) && !/random/.test(text)) {
-    return '临床试验（非随机）';
-  }
-  
-  // 诊断性试验
-  if (/diagnostic\s+accuracy|sensitivity\s+and\s+specificity|诊断(.{0,3})准确性|诊断试验/.test(text)) {
-    return '诊断性试验研究';
-  }
-  
-  // 动物实验
-  if (/animal\s+model|animal\s+study|in\s+vivo|动物模型|动物实验/.test(text)) {
-    return '动物实验研究';
-  }
-  
-  // 体外实验
-  if (/in\s+vitro|cell\s+culture|体外实验|细胞实验/.test(text)) {
-    return '体外实验研究';
-  }
-  
-  return '未标注';
+  const candidate = QUALITY_ENGINE?.detectStudyDesignFamily(record);
+  return !candidate || candidate === 'other' ? '未标注' : getQualityDisplayLabel('studyDesign', candidate, 'zh');
 }
 
-// v1.3: 批量自动识别研究方法
 function autoIdentifyStudyDesigns() {
-  if (!screeningResults || !screeningResults.included) {
+  const records = getFulltextReviewRecordsForConflictState();
+  if (!records.length) {
     showToast('请先完成文献筛选', 'warning');
     return;
   }
-  
+
   let identifiedCount = 0;
-  screeningResults.included.forEach(record => {
+  records.forEach((record) => {
     const design = guessStudyDesign(record);
-    if (design !== '未标注') {
-      record.studyDesign = design;
+    if (design !== '未标注' && !record.studyDesign && !record.study_design) {
+      record.studyDesign = `候选 / Hint: ${design}`;
+      record.design_source = 'rule_candidate';
       identifiedCount++;
     }
   });
-  
+
   // 刷新人工审查界面
   displayFulltextReviewUI();
   
   showToast(
-    `已为 ${identifiedCount}/${screeningResults.included.length} 条文献补充研究设计标签，结果仅作人工复核参考。`,
+    `已为 ${identifiedCount}/${records.length} 条文献补充研究设计标签，结果仅作人工复核参考。`,
     'success'
   );
 }
@@ -2211,6 +2157,7 @@ function setWorkspaceOnboardingVisible(isVisible, options = {}) {
 }
 
 function detachCollaborativeSessionForProjectEntry() {
+  const keepDualSelection = !runtimeSession && isDualReviewMode && !screeningResults?.reviewerSeedSlot;
   if (collaborationSyncInterval) {
     clearInterval(collaborationSyncInterval);
     collaborationSyncInterval = null;
@@ -2225,6 +2172,7 @@ function detachCollaborativeSessionForProjectEntry() {
   currentUserSession = null;
   projectData = null;
   setReviewMode('single', { refresh: false });
+  if (keepDualSelection) setReviewMode('dual', { refresh: false });
 }
 
 function applyWorkspaceStartIntent(intentInput = null) {
@@ -2401,6 +2349,7 @@ function applyCollaborativeProjectState() {
     auditEvents: projectData.auditEvents || [],
     screeningDecisions: projectData.screeningDecisions || [],
     aiSuggestionEvents: projectData.aiSuggestionEvents || [],
+    legacyReviewArchive: projectData.legacyReviewArchive || null,
     dualReviewResults: projectData.dualReviewResults || { A: {}, B: {}, final: {} },
     dualReviewConflictState: projectData.dualReviewConflictState || null
   });
@@ -2425,8 +2374,6 @@ function applyCollaborativeProjectState() {
     setStep(targetStep);
     if (targetStep >= 4) {
       try { displayFulltextReviewUI(); } catch (_) {}
-      updateCollaborationStatus();
-      checkAndCalculateKappa();
     }
   } else if (uploadedData && uploadedData.length > 0) {
     setStep(Math.max(2, projectData.currentStep || 2));
@@ -2436,7 +2383,6 @@ function applyCollaborativeProjectState() {
     setStep(1);
   }
 
-  updateCollaborationStatus();
 }
 
 function inferCollaborativeStep() {
@@ -2695,6 +2641,7 @@ function parseFileIncrementallyWithWorker(file, ext, onProgress = null) {
     const records = [];
     const sessionId = `stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const chunkSize = SMART_IMPORT_CONFIG.PARSE_CHUNK_SIZE;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
 
     const cleanup = () => {
       if (!worker) return;
@@ -2723,7 +2670,8 @@ function parseFileIncrementallyWithWorker(file, ext, onProgress = null) {
 
       try {
         const nextOffset = Math.min(offset + chunkSize, file.size);
-        const chunk = await readBlobAsText(file.slice(offset, nextOffset));
+        const bytes = await file.slice(offset, nextOffset).arrayBuffer();
+        const chunk = decoder.decode(bytes, { stream: nextOffset < file.size });
         offset = nextOffset;
 
         if (typeof onProgress === 'function') {
@@ -3069,6 +3017,7 @@ async function finalizeImportOutcome({
   validFiles = [],
   totalRecords = 0,
   updateImportJobForFile,
+  persistState = true,
 }) {
   const finalizeLifecycle = IMPORT_JOB_RUNTIME && typeof IMPORT_JOB_RUNTIME.finalizeImportLifecycle === 'function'
     ? IMPORT_JOB_RUNTIME.finalizeImportLifecycle
@@ -3147,7 +3096,7 @@ async function finalizeImportOutcome({
     showError: showImportFailure,
     hideProgress,
     hideLoading,
-    persist: persistCurrentProjectState,
+    persist: () => { if (persistState) persistCurrentProjectState(); },
   });
 }
 
@@ -3185,16 +3134,10 @@ async function handleImportFiles(files) {
     clearImportProgress();
   }
 
-  if (!startAsNewProject) {
-    createProjectHistorySnapshot('before_import', 'Before import');
-  }
-  const preservedHistory = startAsNewProject || !Array.isArray(projectHistory) ? [] : projectHistory.slice();
-  startNewProjectSession({
-    projectHistory: preservedHistory,
-    forceNew: pendingNewProjectSession || (!hasExistingProjectState && !currentProjectId),
-  });
-  importJobs = [];
-
+  // Parsing is provisional. Until the entire batch yields records, do not
+  // replace a live project, change Resume, or persist a failed job over it.
+  let sessionStarted = false;
+  const stagedJobs = [];
   const fileJobIds = new Map();
   const updateImportJobForFile = (file, patch = {}, options = {}) => {
     const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
@@ -3209,7 +3152,8 @@ async function handleImportFiles(files) {
 
     fileJobIds.set(file.name, jobId);
 
-    const existing = importJobs.find((job) => job.id === jobId) || {
+    const jobs = sessionStarted ? importJobs : stagedJobs;
+    const existing = jobs.find((job) => job.id === jobId) || {
       id: jobId,
       project_id: currentProjectId,
       file_name: file.name,
@@ -3248,14 +3192,13 @@ async function handleImportFiles(files) {
         updated_at: patch.updatedAt || new Date().toISOString(),
       };
 
-    return upsertImportJobState(next, options);
+    return upsertImportJobState(next, { ...options, jobs, persist: sessionStarted && options.persist !== false });
   };
 
   validFiles.forEach((file) => {
     updateImportJobForFile(file, { stage: 'queued' }, { persist: false, render: false });
   });
-  renderImportJobShell();
-  persistCurrentProjectState();
+  renderImportJobShell(stagedJobs);
 
   showLoading(`正在智能处理${validFiles.length}个文件...`);
   showProgress(`文件解析中...`, 0);
@@ -3325,10 +3268,23 @@ async function handleImportFiles(files) {
       allRecords = allRecords.concat(records);
     }
     
+    // A record ID denotes an intake row, never a shared DOI or title.
+    allRecords = assignPrismaIntakeIds(allRecords);
     totalRecords = allRecords.length;
     if (totalRecords === 0) {
       throw createEmptyImportError(validFiles.length);
     }
+
+    if (!startAsNewProject) {
+      createProjectHistorySnapshot('before_import', 'Before import');
+    }
+    const preservedHistory = startAsNewProject || !Array.isArray(projectHistory) ? [] : projectHistory.slice();
+    startNewProjectSession({
+      projectHistory: preservedHistory,
+      forceNew: pendingNewProjectSession || (!hasExistingProjectState && !currentProjectId),
+    });
+    importJobs = stagedJobs.map(job => ({ ...job, project_id: currentProjectId }));
+    sessionStarted = true;
 
     updateProgress(30);
     validFiles.forEach((file, index) => {
@@ -3451,6 +3407,7 @@ async function handleImportFiles(files) {
       validFiles,
       totalRecords,
       updateImportJobForFile,
+      persistState: sessionStarted,
     });
     console.error('Smart import failed:', error);
   }
@@ -3555,158 +3512,24 @@ function parseTSVContent(text) {
 }
 
 function parseDelimitedContent(text, delimiter = ',') {
-  const rows = [];
-  const normalizedText = String(text || '').replace(/^\uFEFF/, '');
-  let currentRow = [];
-  let currentField = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < normalizedText.length; i++) {
-    const char = normalizedText[i];
-    const nextChar = normalizedText[i + 1];
-
-    if (char === '"') {
-      if (inQuotes && nextChar === '"') {
-        currentField += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-      continue;
-    }
-
-    if (char === delimiter && !inQuotes) {
-      currentRow.push(currentField);
-      currentField = '';
-      continue;
-    }
-
-    if ((char === '\n' || char === '\r') && !inQuotes) {
-      if (char === '\r' && nextChar === '\n') {
-        i += 1;
-      }
-
-      currentRow.push(currentField);
-      if (currentRow.some((value) => String(value || '').trim() !== '')) {
-        rows.push(currentRow);
-      }
-      currentRow = [];
-      currentField = '';
-      continue;
-    }
-
-    currentField += char;
-  }
-
-  currentRow.push(currentField);
-  if (currentRow.some((value) => String(value || '').trim() !== '')) {
-    rows.push(currentRow);
-  }
-
-  if (rows.length < 2) return [];
-
-  const headers = rows[0].map((header) => String(header || '').trim().replace(/^"|"$/g, ''));
-  const data = [];
-
-  for (let i = 1; i < rows.length; i++) {
-    const values = rows[i];
-    if (!values || values.length === 0) continue;
-
-    const row = {};
-    headers.forEach((header, idx) => {
-      row[header] = String(values[idx] ?? '').trim();
-    });
-    data.push(normalizeChineseSourceRecord(row));
-  }
-
-  return data;
+  return parseExchangeRows(text, delimiter === '\t' ? 'tsv' : 'csv');
 }
 
 function parseRISContent(text) {
-  const records = [];
-  const lines = text.split('\n');
-  let currentRecord = {};
-  
-  const fieldMap = {
-    'TY': 'type', 'T1': 'title', 'TI': 'title', 'AU': 'authors', 'T2': 'journal',
-    'JO': 'journal', 'TA': 'journal', 'PY': 'year', 'DP': 'year', 'DO': 'doi', 'AB': 'abstract', 'KW': 'keywords',
-    'MH': 'mesh_terms', 'VL': 'volume', 'VI': 'volume', 'IS': 'issue', 'IP': 'issue',
-    'PMID': 'pmid', 'SID': 'sinomed_id', 'SO': 'source'
-  };
+  return parseExchangeRows(text, 'ris');
+}
 
-  for (let line of lines) {
-    line = line.trim();
-    
-    // Handle record delimiters: ER marker or blank line (for NBIB compatibility)
-    if (line.startsWith('ER') || line === '') {
-      if (Object.keys(currentRecord).length > 0) {
-        // NBIB files may not have explicit TY field; default to JOUR for journal articles
-        if (!currentRecord.type) {
-          currentRecord.type = 'JOUR';
-        }
-        records.push(normalizeChineseSourceRecord(currentRecord));
-        currentRecord = {};
-      }
-    } else {
-      const match = line.match(/^([A-Za-z0-9][A-Za-z0-9 ]{1,20})\s*-\s*(.*)$/);
-      if (!match) continue;
-      const tag = match[1].trim().toUpperCase();
-      const value = String(match[2] || '').trim();
-      const mappedField = fieldMap[tag];
-
-      if (mappedField) {
-        if (mappedField === 'authors' || mappedField === 'keywords' || mappedField === 'mesh_terms') {
-          if (!currentRecord[mappedField]) {
-            currentRecord[mappedField] = value;
-          } else {
-            currentRecord[mappedField] += '; ' + value;
-          }
-        } else if (mappedField === 'pmid') {
-          currentRecord.pmid = currentRecord.pmid || value;
-          currentRecord.identifier_raw = currentRecord.identifier_raw || value;
-        } else if (mappedField === 'source') {
-          applyChineseSourceLineValue(currentRecord, value);
-        } else if (mappedField === 'year') {
-          // Extract 4-digit year from NBIB DP format (e.g., "2024" from "20240221")
-          if (!currentRecord[mappedField]) {
-            const yearMatch = value.match(/\d{4}/);
-            currentRecord[mappedField] = yearMatch ? yearMatch[0] : value;
-          }
-        } else {
-          currentRecord[mappedField] = value;
-        }
-      }
-    }
-  }
-
-  return records.length > 0 ? records : [];
+// The same parser is used by background imports and the bounded file:// fallback.
+function parseExchangeRows(text, format) {
+  const parser = globalThis.StreamingParser;
+  if (!parser) throw new Error('Streaming parser unavailable');
+  const session = parser.createStreamingSession({ format });
+  return [...parser.pushChunk(session, text).records, ...parser.finishSession(session).records]
+    .map(normalizeChineseSourceRecord);
 }
 
 function parseBibTeXContent(text) {
-  const records = [];
-  const entryPattern = /@\w+\{([^,]+),([^}]+)\}/gs;
-  let match;
-
-  while ((match = entryPattern.exec(text)) !== null) {
-    const entryKey = match[1].trim();
-    const entryContent = match[2];
-    const record = { key: entryKey };
-
-    const fieldPattern = /(\w+)\s*=\s*[{"]([^}"]+)[}"]/g;
-    let fieldMatch;
-
-    while ((fieldMatch = fieldPattern.exec(entryContent)) !== null) {
-      const fieldName = fieldMatch[1].toLowerCase();
-      const fieldValue = fieldMatch[2].trim();
-      record[fieldName] = fieldValue;
-    }
-
-    if (record.title || record.author) {
-      records.push(record);
-    }
-  }
-
-  return records.length > 0 ? records : [];
+  return globalThis.BibliographyCodec.parseBibtex(text).map(normalizeChineseSourceRecord);
 }
 
 function parseENWContent(text) {
@@ -4125,29 +3948,7 @@ function parseRIS(text) {
 
 // BibTeX parser
 function parseBibTeX(text) {
-  const records = [];
-  const entryPattern = /@\w+\{([^,]+),([^}]+)\}/gs;
-  let match;
-
-  while ((match = entryPattern.exec(text)) !== null) {
-    const entryKey = match[1].trim();
-    const entryContent = match[2];
-    const record = { key: entryKey };
-
-    const fieldPattern = /(\w+)\s*=\s*[{"]([^}"]+)[}"]/g;
-    let fieldMatch;
-
-    while ((fieldMatch = fieldPattern.exec(entryContent)) !== null) {
-      const fieldName = fieldMatch[1].toLowerCase();
-      const fieldValue = fieldMatch[2].trim();
-      record[fieldName] = fieldValue;
-    }
-
-    if (record.title || record.author) {
-      records.push(record);
-    }
-  }
-
+  const records = parseBibTeXContent(text);
   if (records.length === 0) {
     showToast('未能解析到有效BibTeX记录，使用示例数据', 'warning');
     uploadedData = sampleData;
@@ -4235,10 +4036,6 @@ function getRDFChildValue(child) {
   return getRDFNestedText(child, ['rdf\\:value']) || String(child.textContent || '').trim();
 }
 
-function stripInlineHtmlTags(text) {
-  return String(text || '').replace(/<[^>]+>/g, ' ');
-}
-
 function findChineseAbstractNoiseIndex(text) {
   const strongMarkers = [
     /下载频次[:：]/i,
@@ -4274,11 +4071,10 @@ function hasAbstractTruncationSignal(text) {
 }
 
 function normalizeChineseSourceAbstractQuality(value, sourceDatabase) {
-  const original = String(value || '').replace(/\u00a0/g, ' ').trim();
-  let abstract = stripInlineHtmlTags(original)
-    .replace(/^摘要\s*[:：]\s*/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // CSV/RIS/BibTeX are plain text, even when their text resembles markup.
+  // XML tags/entities are interpreted only by the XML reader.
+  const original = String(value ?? '');
+  let abstract = original;
   const noiseIndex = findChineseAbstractNoiseIndex(abstract);
   const noiseDetected = noiseIndex >= 0;
 
@@ -4407,6 +4203,9 @@ function normalizeChineseSourceRecord(record) {
   if (next.sinomed_id) next.source_database = next.source_database || 'SinoMed';
 
   const abstractQuality = normalizeChineseSourceAbstractQuality(next.abstract, next.source_database);
+  if (abstractQuality.abstract !== String(next.abstract ?? '') && next._abstract_original == null) {
+    next._abstract_original = String(next.abstract);
+  }
   next.abstract = abstractQuality.abstract;
   if (abstractQuality.abstract_noise_detected) {
     next.abstract_noise_detected = true;
@@ -4420,20 +4219,9 @@ function normalizeChineseSourceRecord(record) {
   return next;
 }
 
+// This function returns text, not HTML. Rendering always uses escapeHTML/textContent.
 function sanitizeAbstractText(value) {
-  let text = String(value || '').replace(/\u00a0/g, ' ').trim();
-  if (!text) {
-    return '';
-  }
-
-  text = stripInlineHtmlTags(text)
-    .replace(/\s*更多\s*还原\s*AbstractFilter\([^)]*\)\s*$/i, '')
-    .replace(/\s*AbstractFilter\([^)]*\)\s*$/i, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return text;
+  return String(value ?? '');
 }
 
 function looksLikeMetadataOnlyText(value) {
@@ -4476,13 +4264,13 @@ function getPreferredAbstractValue(row) {
     candidates.push(row[mappedColumn]);
   }
 
-  for (const fallback of ['AB', 'dcterms:abstract', 'Abstract Note', 'Notes']) {
+  for (const fallback of ['Abstract', 'ABSTRACT', '摘要', 'AB', 'dcterms:abstract', 'Abstract Note', 'Notes']) {
     candidates.push(row[fallback]);
   }
 
   for (const candidate of candidates) {
     const sanitized = sanitizeAbstractText(candidate);
-    if (sanitized && !looksLikeMetadataOnlyText(sanitized)) {
+    if (sanitized.trim() && (candidate === directValue || !looksLikeMetadataOnlyText(sanitized))) {
       return sanitized;
     }
   }
@@ -4547,10 +4335,6 @@ function parseRDFItem(item) {
       if (mappedField === 'year') {
         const yearMatch = value.match(/\d{4}/);
         if (yearMatch) value = yearMatch[0];
-      }
-
-      if (mappedField === 'abstract') {
-        value = sanitizeAbstractText(value);
       }
 
       if (mappedField === 'authors') {
@@ -4830,7 +4614,7 @@ function displayUploadInfo() {
   const mappingEntries = Object.entries(columnMapping);
   if (mappingEntries.length > 0) {
     mappingDiv.innerHTML = mappingEntries
-      .map(([std, col]) => `<div><strong>${std}</strong> → ${col}</div>`)
+      .map(([std, col]) => `<div><strong>${escapeHTML(std)}</strong> → ${escapeHTML(col)}</div>`)
       .join('');
   } else {
     mappingDiv.innerHTML = '<div style="color: var(--color-warning);">未检测到标准字段映射，请在规则配置中确认</div>';
@@ -4847,11 +4631,11 @@ function displayPreviewTable() {
   const tbody = document.getElementById('previewTableBody');
 
   const columns = Object.keys(uploadedData[0] || {});
-  thead.innerHTML = '<tr>' + columns.map(col => `<th>${col}</th>`).join('') + '</tr>';
+  thead.innerHTML = '<tr>' + columns.map(col => `<th>${escapeHTML(col)}</th>`).join('') + '</tr>';
 
   const preview = uploadedData.slice(0, 50);
   tbody.innerHTML = preview.map(row => 
-    '<tr>' + columns.map(col => `<td>${truncate(row[col] || '', 50)}</td>`).join('') + '</tr>'
+    '<tr>' + columns.map(col => `<td>${escapeHTML(truncate(row[col] ?? '', 50))}</td>`).join('') + '</tr>'
   ).join('');
 }
 
@@ -5618,7 +5402,7 @@ function focusFulltextReviewRecord(recordId) {
   const normalizedRecordId = String(recordId || '').trim();
   if (!normalizedRecordId || !screeningResults || !Array.isArray(screeningResults.included)) return false;
 
-  const recordIndex = getAuditRecordIndexMap(screeningResults.included).get(normalizedRecordId);
+  const recordIndex = getAuditRecordIndexMap(screeningResults.fulltextRecords || screeningResults.included).get(normalizedRecordId);
   if (!Number.isFinite(recordIndex)) return false;
 
   const row = document.getElementById(`fulltext-review-row-${recordIndex}`);
@@ -5997,6 +5781,7 @@ function upsertScreeningDecisionSafe(decisionInput, options = {}) {
   const stage = String(input.stage || 'title_abstract').trim();
   const reviewerId = String(input.reviewerId || 'system').trim();
   const existingIndex = screeningDecisions.findIndex((decision) => (
+    (!decision.projectId || decision.projectId === projectId) &&
     decision.recordId === recordId &&
     decision.stage === stage &&
     decision.reviewerId === reviewerId
@@ -6082,6 +5867,10 @@ function startNewProjectSession(options = {}) {
   projectHistory = Array.isArray(options.projectHistory) ? options.projectHistory : [];
   dualReviewResults = { A: {}, B: {}, final: {} };
   dualReviewConflictState = getEmptyDualReviewConflictState();
+  appliedReviewerBundleIds = [];
+  legacyReviewArchive = null;
+  document.getElementById('review-integrity-warning')?.classList.add('hidden');
+  currentReviewer = 'A';
   projectManifest = null;
   ensureProjectManifest();
   ensureDefaultAiUsageRegistry({ persist: false });
@@ -6098,6 +5887,7 @@ function startNewProjectSession(options = {}) {
 
 function buildCurrentProjectHistoryState() {
   return {
+    reviewMode: isDualReviewMode ? 'dual' : 'single',
     uploadedData,
     uploadedFiles,
     screeningResults,
@@ -6116,6 +5906,7 @@ function buildCurrentProjectHistoryState() {
     projectHistory,
     dualReviewResults,
     dualReviewConflictState,
+    legacyReviewArchive,
     appliedReviewerBundleIds,
   };
 }
@@ -6151,8 +5942,8 @@ function exportCollaborationSeedPackage(slot = currentReviewer) {
     showToast('Reviewer bundle module is not loaded', 'error');
     return null;
   }
-  if (!Array.isArray(uploadedData) || uploadedData.length === 0) {
-    showToast('没有可导出的协作种子项目', 'warning');
+  if (!isDualReviewMode || !getFulltextReviewRecordsForConflictState().length || screeningResults?.reviewerSeedSlot) {
+    showToast('请在双人模式下选择已进入全文复核的任务 / Select a dual full-text assignment first.', 'warning');
     return null;
   }
 
@@ -6162,6 +5953,7 @@ function exportCollaborationSeedPackage(slot = currentReviewer) {
   const bundle = REVIEWER_BUNDLE_ENGINE.createCollaborationSeedPackage(state, {
     reviewerId,
     reviewerLabel: getReviewerLabelForSlot(reviewerSlot),
+    fulltextOnly: true,
   });
   const projectId = state.projectId || 'local-project';
   const filename = `PRISMA-Collaboration-Seed-${reviewerSlot}-${projectId}-${getReviewerBundleDateStamp()}.json`;
@@ -6199,7 +5991,15 @@ function exportReviewerDecisionBundle() {
     : '';
   const reviewerLabel = reviewerSlot ? getReviewerLabelForSlot(reviewerSlot) : reviewerId;
   const state = getCurrentReviewerBundleProjectState();
-  const bundle = REVIEWER_BUNDLE_ENGINE.createReviewerDecisionBundle(state, { reviewerId, reviewerLabel });
+  if (!isDualReviewMode || !reviewerSlot) {
+    showToast('请先选择双人复核 / Select dual review first.', 'warning');
+    return null;
+  }
+  const bundle = REVIEWER_BUNDLE_ENGINE.createReviewerDecisionBundle(state, { reviewerId, reviewerLabel, fulltextOnly: true });
+  if (!bundle.screeningDecisions.length && !Object.keys(bundle.qualityReviewerAssessments).length) {
+    showToast('尚无本人的复核记录 / No decisions from this reviewer yet.', 'warning');
+    return null;
+  }
   const filename = `PRISMA-Reviewer-Decision-Bundle-${reviewerId}-${getReviewerBundleDateStamp()}.json`;
   downloadJsonBundle(bundle, filename);
   appendAuditEventsSafe({
@@ -6262,20 +6062,19 @@ function importCollaborationSeedPackage() {
         if (!diagnosis.ok || diagnosis.bundleType !== 'collaboration_seed') {
           throw new Error(diagnosis.errors?.[0]?.message || 'Invalid collaboration seed package.');
         }
+        if (bundle.reviewScope !== 'full_text' || !diagnosis.reviewerId) {
+          throw new Error('请使用当前版本重新导出全文任务包 / Re-export this full-text seed in the current version.');
+        }
+        if (localStorage.getItem(getProjectStorageKey(diagnosis.projectId)) ||
+          (currentProjectId === diagnosis.projectId && uploadedData.length)) {
+          throw new Error('本地已有此项目，未覆盖。请恢复原项目或换独立浏览器 / Existing local project. Resume it or use another browser profile.');
+        }
         const seedState = REVIEWER_BUNDLE_ENGINE.applyCollaborationSeedPackage({}, bundle);
-        startNewProjectSession({ projectId: bundle.projectId || bundle.project?.projectId, forceNew: true });
-        restoreProjectState(seedState);
-        uploadedData = seedState.uploadedData || [];
-        uploadedFiles = seedState.uploadedFiles || [];
-        projectManifest = seedState.projectManifest || null;
-        currentStep = 2;
-        const seedReviewerId = bundle.reviewer?.reviewerId || '';
-        currentReviewer = seedReviewerId === 'reviewer_B' ? 'B' : 'A';
-        setReviewMode('dual', { refresh: false });
-        ensureProjectManifest();
-        displayUploadInfo();
-        setStep(2);
-        persistCurrentProjectState();
+        if (!confirm(`接收全文任务 / Receive full-text seed?
+${diagnosis.projectId}
+${diagnosis.reviewerId} · ${bundle.recordCount} · ${bundle.contractVersion}`)) return;
+        const restored = restoreDiagnosedProject({ ok: true, normalized: seedState }, 'Collaboration Seed');
+        if (!restored) return;
         showToast(`已导入 Collaboration Seed：${file.name}`, 'success');
       } catch (error) {
         console.error(error);
@@ -6293,6 +6092,10 @@ function applyReviewerDecisionBundle(bundle, options = {}) {
     return null;
   }
 
+  if (!isDualReviewMode || screeningResults?.reviewerSeedSlot) {
+    showToast('只有双审项目主端可以合并决定包 / Only the dual-review owner can merge bundles.', 'warning');
+    return null;
+  }
   const state = getCurrentReviewerBundleProjectState();
   if (typeof REVIEWER_BUNDLE_ENGINE.diagnoseReviewerBundle === 'function') {
     const diagnosis = REVIEWER_BUNDLE_ENGINE.diagnoseReviewerBundle(bundle, {
@@ -6300,7 +6103,7 @@ function applyReviewerDecisionBundle(bundle, options = {}) {
       projectId: state.projectId,
       appliedBundleIds: appliedReviewerBundleIds,
     });
-    if (!diagnosis.ok) {
+    if (!diagnosis.ok || diagnosis.bundleType !== 'reviewer_decision_bundle' || bundle.reviewScope !== 'full_text') {
       renderProjectRecoveryDiagnosis({
         ok: false,
         errors: diagnosis.errors || [],
@@ -6310,10 +6113,17 @@ function applyReviewerDecisionBundle(bundle, options = {}) {
       return null;
     }
   }
+  if (!confirm(`合并全文决定包 / Merge full-text decisions?
+${state.projectId}
+${bundle.reviewer.reviewerId} · ${bundle.screeningDecisions.length} · ${bundle.contractVersion}
+${bundle.exportedAt}`)) return null;
   createProjectHistorySnapshot('before_reviewer_bundle_import', 'Before reviewer decision bundle import');
   const mergeState = getCurrentReviewerBundleProjectState();
   const mergedState = REVIEWER_BUNDLE_ENGINE.applyReviewerDecisionBundle(mergeState, bundle);
+  mergedState.screeningResults.reviewFinalization = null;
+  mergedState.currentStep = 4;
   restoreProjectState(mergedState);
+  setStep(4);
   appliedReviewerBundleIds = Array.isArray(mergedState.appliedReviewerBundleIds)
     ? mergedState.appliedReviewerBundleIds
     : appliedReviewerBundleIds;
@@ -6400,6 +6210,7 @@ function persistCurrentProjectState(options = {}) {
     projectHistory,
     dualReviewResults,
     dualReviewConflictState,
+    legacyReviewArchive,
     appliedReviewerBundleIds,
   };
   const snapshot = PROJECT_PACKAGE_ENGINE && typeof PROJECT_PACKAGE_ENGINE.buildProjectPackage === 'function'
@@ -6438,13 +6249,21 @@ function restoreProjectState(snapshot) {
   conservativeAiQueueFilter = 'all';
   currentConservativeAiQueueContext = null;
   projectHistory = Array.isArray(snapshot.projectHistory) ? snapshot.projectHistory : [];
+  legacyReviewArchive = snapshot.legacyReviewArchive || null;
+  const integrityWarning = document.getElementById('review-integrity-warning');
+  if (legacyReviewArchive) integrityWarning?.classList.remove('hidden');
+  else integrityWarning?.classList.add('hidden');
   appliedReviewerBundleIds = Array.isArray(snapshot.appliedReviewerBundleIds)
     ? Array.from(new Set(snapshot.appliedReviewerBundleIds.map((id) => String(id || '').trim()).filter(Boolean)))
     : [];
-  dualReviewResults = snapshot.dualReviewResults || dualReviewResults || { A: {}, B: {}, final: {} };
+  currentReviewer = screeningResults?.reviewerSeedSlot === 'B' || currentUserSession?.role === 'reviewer-b' ? 'B' : 'A';
+  if (snapshot.reviewMode && typeof setReviewMode === 'function') {
+    setReviewMode(snapshot.reviewMode, { refresh: false });
+  }
+  dualReviewResults = snapshot.dualReviewResults || { A: {}, B: {}, final: {} };
   dualReviewConflictState = {
     ...getEmptyDualReviewConflictState(),
-    ...(snapshot.dualReviewConflictState || dualReviewConflictState || {}),
+    ...(snapshot.dualReviewConflictState || {}),
   };
   ensureProjectManifest();
   ensureDefaultAiUsageRegistry({ persist: false });
@@ -6678,12 +6497,27 @@ function renderRestoredProjectWorkspace() {
   if (filterRules) setFormRules(filterRules);
 }
 
+function verifyRestoreSource(snapshot, sourceLabel) {
+  const results = snapshot?.screeningResults;
+  // Older projects have no linked inventory; the separate legacy warning applies.
+  if (!Array.isArray(results?.intakeRecords)) return true;
+  try {
+    if (!results.reviewerSeedSlot && typeof getPrismaSourceIssues === 'function' &&
+      getPrismaSourceIssues(results, snapshot.uploadedData).length === 0) return true;
+  } catch (_) { /* A damaged inventory must not overwrite local data. */ }
+  const message = '备份中的原始题录与筛选清单无法核对，未替换本地项目。请换用完整备份。 / Cannot match the source records to this screening inventory. Use an intact backup; the local project was not replaced.';
+  renderProjectRecoveryDiagnosis({ ok: false, errors: [{code: 'source_inventory_mismatch', message}] }, sourceLabel);
+  showToast(message, 'error');
+  return false;
+}
+
 function restoreDiagnosedProject(diagnosis, sourceLabel) {
   if (!diagnosis?.ok || !diagnosis.normalized) {
     renderProjectRecoveryDiagnosis(diagnosis, sourceLabel);
     return false;
   }
 
+  if (!verifyRestoreSource(diagnosis.normalized, sourceLabel)) return false;
   const previous = {
     projectId: currentProjectId,
     storedProjectId: null,
@@ -6707,6 +6541,8 @@ function restoreDiagnosedProject(diagnosis, sourceLabel) {
       projectHistory,
       dualReviewResults,
       dualReviewConflictState,
+      legacyReviewArchive,
+      appliedReviewerBundleIds,
     },
   };
   try {
@@ -6719,7 +6555,21 @@ function restoreDiagnosedProject(diagnosis, sourceLabel) {
   try {
     previousTargetSnapshot = localStorage.getItem(getProjectStorageKey(targetProjectId));
     targetSnapshotRead = true;
-  } catch (_) {}
+  } catch (error) {
+    reportProjectStorageFailure(error, 'read_before_restore');
+    return false;
+  }
+  if (previousTargetSnapshot && diagnosis.source !== 'project_snapshot') {
+    if (!confirm(`本地已有同 ID 项目。继续会替换当前数据，替换前版本将保存在项目历史中。取消可保留当前版本。\nAn existing local project has this ID. Replace it and save the previous version in project history?\n${targetProjectId}`)) return false;
+    const prior = PROJECT_PACKAGE_ENGINE.parseProjectPackageText(previousTargetSnapshot);
+    if (!prior.ok || prior.normalized.projectId !== targetProjectId || !PROJECT_HISTORY_ENGINE) {
+      showToast('原项目无法安全备份，已停止恢复 / Existing project could not be backed up. Restore cancelled.', 'error');
+      return false;
+    }
+    project.projectHistory = PROJECT_HISTORY_ENGINE.addProjectSnapshot(project.projectHistory, prior.normalized, {
+      reason: 'before_same_id_restore', label: 'Before same-ID restore / 同 ID 恢复前',
+    });
+  }
   try {
     currentProjectId = targetProjectId;
     restoreProjectState(project);
@@ -6877,7 +6727,7 @@ function renderExclusionTemplateButtons() {
       const isHotkey = idx < 6;
       const labelPrefix = isHotkey ? `${numberEmoji[idx]} ` : '';
       const dataKey = isHotkey ? `data-key="${idx + 1}"` : '';
-      return `<button class="btn btn-secondary" type="button" onclick="setDefaultExclusion(${JSON.stringify(reason)})" data-reason="${escapeHTML(reason)}" ${dataKey}>${labelPrefix}${escapeHTML(reason)}</button>`;
+      return `<button class="btn btn-secondary" type="button" onclick="setDefaultExclusion(this.dataset.reason)" data-reason="${escapeHTML(reason)}" ${dataKey}>${labelPrefix}${escapeHTML(reason)}</button>`;
     })
     .join('');
 }
@@ -7111,6 +6961,7 @@ function goToStep2() {
 
 function goToStep3() {
   setStep(3);
+  if (screeningResults) displayResults(screeningResults);
 }
 
 // v3.0: New step 4 for manual fulltext review
@@ -7237,8 +7088,8 @@ function addExcludeItemToDOM(keyword = '', reason = '') {
   const div = document.createElement('div');
   div.className = 'exclude-item';
   div.innerHTML = `
-    <input type="text" class="form-input exclude-keyword" placeholder="关键词" value="${keyword}" style="flex: 1;">
-    <input type="text" class="form-input exclude-reason" placeholder="排除理由" value="${reason}" style="flex: 2;">
+    <input type="text" class="form-input exclude-keyword" placeholder="关键词" value="${escapeHTML(keyword)}" style="flex: 1;">
+    <input type="text" class="form-input exclude-reason" placeholder="排除理由" value="${escapeHTML(reason)}" style="flex: 2;">
     <button class="btn-remove" onclick="this.parentElement.remove()">删除</button>
   `;
   container.appendChild(div);
@@ -7342,11 +7193,11 @@ function displayRulesPreview() {
   const tbody = document.getElementById('rulesPreviewBody');
   
   const columns = Object.keys(uploadedData[0] || {});
-  thead.innerHTML = '<tr>' + columns.map(col => `<th>${col}</th>`).join('') + '</tr>';
+  thead.innerHTML = '<tr>' + columns.map(col => `<th>${escapeHTML(col)}</th>`).join('') + '</tr>';
   
   const preview = uploadedData.slice(0, 10);
   tbody.innerHTML = preview.map(row => 
-    '<tr>' + columns.map(col => `<td>${truncate(row[col] || '', 40)}</td>`).join('') + '</tr>'
+    '<tr>' + columns.map(col => `<td>${escapeHTML(truncate(row[col] ?? '', 40))}</td>`).join('') + '</tr>'
   ).join('');
 }
 
@@ -7379,38 +7230,18 @@ function startScreening() {
     
     const results = performScreening(uploadedData, rules);
     screeningResults = results;
+    refreshPrismaLedger();
     persistCurrentProjectState();
     hideLoading();
     
-    // v3.0: Debug logging to diagnose filtering issues
-    console.log('=== 文献筛选调试信息 ===');
-    console.log('原始上传文献数:', uploadedData.length);
-    console.log('筛选结果:', {
-      identified_db: results.counts.identified_db,
-      identified_other: results.counts.identified_other,
-      duplicates: results.counts.duplicates,
-      after_dupes: results.counts.after_dupes,
-      screened: results.counts.screened,
-      excluded_ta: results.counts.excluded_ta,
-      fulltext: results.counts.fulltext,
-      included: results.counts.included
-    });
-    console.log('待人工审核文献数:', results.included.length);
-    console.log('======================');
-    
-    if (results.included.length === 0) {
-      showToast('⚠️ 警告：没有文献进入人工审核阶段！请检查筛选规则', 'warning');
-    }
-    
     // v1.4: Go to Step 3 (Auto screening results) and scroll into view
-    displayResults(screeningResults);
     goToStep3();
     scrollToStep(3);
     showToast('自动筛选完成：请在第3步查看初步结果', 'success');
   }, 1500);
 }
 
-function runDedupForScreening(data) {
+function runDedupForScreening(data, options) {
   if (!globalThis.DedupEngine || typeof globalThis.DedupEngine.run !== 'function') {
     throw new Error('DedupEngine is not available in the current runtime');
   }
@@ -7431,7 +7262,7 @@ function runDedupForScreening(data) {
     return '';
   }
 
-  const prepared = data.map((row, index) => {
+  const prepared = assignPrismaIntakeIds(data).map((row, index) => {
     const title = readField(row, 'title', ['title', 'TI']);
     const abstract = readField(row, 'abstract', ['abstract', 'AB']);
     const keywords = readField(row, 'keywords', ['keywords', 'KW']);
@@ -7439,9 +7270,13 @@ function runDedupForScreening(data) {
     const year = readField(row, 'year', ['year', 'PY']);
     const journal = readField(row, 'journal', ['journal', 'JO']);
     const pages = readField(row, 'pages', ['pages']);
-    const doi = readField(row, 'doi', ['doi', 'DOI']);
+    const rawDoi = readField(row, 'doi', ['doi', 'DOI']);
+    const identifiers = globalThis.DedupEngine.collectIdentifiers({ ...row, doi:rawDoi });
+    const doi = identifiers.find(id=>id.type==='doi')?.canonical || '';
+    const pmid = identifiers.find(id=>id.type==='pmid')?.canonical.replace(/^pmid:/,'') || '';
+    const pmcid = identifiers.find(id=>id.type==='pmcid')?.canonical || '';
     const publicationType = readField(row, 'publication_type', ['publication_type']);
-    const identifierRaw = String(row.identifier_raw || doi).trim();
+    const identifierRaw = String(row.identifier_raw || rawDoi || pmid || pmcid).trim();
 
     return {
       ...row,
@@ -7453,15 +7288,18 @@ function runDedupForScreening(data) {
       year,
       journal,
       pages,
-      doi,
+      doi, pmid, pmcid,
       identifier_raw: identifierRaw,
+      _identifier_sources: identifiers.map(({field,raw})=>({field,raw})),
       publication_type: publicationType,
       _normalized_title: normalizeTitle(title),
       _lang: detectLanguage(title + ' ' + abstract),
     };
   });
 
-  const result = globalThis.DedupEngine.run(prepared, { mode: 'default' });
+  const reviewedRecordIds = typeof screeningDecisions === 'undefined' ? [] :
+    screeningDecisions.filter(d=>d.source!=='rule' && d.reviewerId!=='system_rule').map(d=>d.recordId);
+  const result = globalThis.DedupEngine.run(prepared, { mode: 'default', reviewedRecordIds });
   const deduped = result.retainedRecords.map((row) => ({
     ...row,
     _normalized_title: row._normalized_title || normalizeTitle(String(row.title || '')),
@@ -7469,6 +7307,7 @@ function runDedupForScreening(data) {
   }));
   const duplicates = result.hardDuplicates.map((entry) => ({
     ...entry.duplicateRecord,
+    _retained_record_id: entry.keptRecord.record_id,
     _dedup_reason: entry.reason.message,
     _dedup_reason_code: entry.reason.code,
   }));
@@ -7478,7 +7317,7 @@ function runDedupForScreening(data) {
     reason: entry.reason,
   }));
 
-  if (typeof appendAuditEventsSafe === 'function') {
+  if (options?.audit === true && typeof appendAuditEventsSafe === 'function') {
     const hardEvents = result.hardDuplicates.map((entry, index) => ({
         eventType: 'hard_duplicate_removed',
       recordId: getRecordAuditId(entry.duplicateRecord, index),
@@ -7495,6 +7334,8 @@ function runDedupForScreening(data) {
       metadata: {
         reasonCode: entry.reason?.code || '',
         reasonMessage: entry.reason?.message || '',
+        sourceFile: entry.duplicateRecord._sourceFile || '',
+        identifiers: entry.duplicateRecord._identifiers,
         retainedRecordId: getRecordAuditId(entry.keptRecord || entry.retainedRecord, index),
       },
     }));
@@ -7519,6 +7360,7 @@ function runDedupForScreening(data) {
   }
 
   return {
+    prepared,
     deduped,
     duplicates,
     candidateDuplicates,
@@ -7531,279 +7373,234 @@ function runDedupForScreening(data) {
   };
 }
 
+function assignPrismaIntakeIds(records) {
+  const baseId = row=>String(row.record_id || row.recordId || row.id || row._engine_record_id || '').trim();
+  const reserved = new Set(records.map(baseId).filter(Boolean));
+  const seen = new Set(), next = new Map();
+  return records.map((row,index)=>{
+    const sourceId = baseId(row);
+    const base = sourceId || 'record-' + (index+1);
+    let id = base;
+    while (seen.has(id) || (!sourceId && reserved.has(id))) {
+      const suffix = (next.get(base) || 1) + 1;
+      next.set(base,suffix);
+      id = base + '~' + suffix;
+      if (reserved.has(id)) id = base;
+    }
+    seen.add(id);
+    return { ...row, ...(sourceId && sourceId !== id ? {_source_record_id:sourceId} : {}), record_id:id };
+  });
+}
+
 function performScreening(data, rules) {
-  // v3.0: PRISMA identification stage - count BEFORE deduplication
-  // Track source distribution for identification (from original data)
-  const sourceDistribution = {};
-  let identified_db = 0;
-  let identified_other = 0;
-  
-  data.forEach(row => {
-    const source = row._source || 'Unknown';
-    if (!sourceDistribution[source]) {
-      sourceDistribution[source] = 0;
+  const dedup = runDedupForScreening(data, {audit:true});
+  const pending = [], included = [], excluded = [];
+  const sourceDistribution = {database:0,register:0,other:0,unspecified:0};
+  const recommendations = new Map();
+  const includeAny = (rules.include_any || []).map(k=>String(k).trim().toLowerCase()).filter(Boolean);
+  const required = (rules.required_one_of || []).filter(Boolean);
+  const languages = rules.language?.allow || [];
+  const time = rules.time_window || {};
+  const priority = typeof document === 'undefined' || document.getElementById('includePriorityToggle')?.checked !== false;
+
+  // Every retained row gets one explicit, reversible recommendation. Missing
+  // fields and malformed dates are not evidence that a report is ineligible.
+  for (const record of dedup.deduped) {
+    const yearText = getValue(record,'year').trim();
+    const years = [...new Set(yearText.match(/(?<!\d)(?:1\d{3}|20\d\d|21\d\d)(?!\d)/g) || [])];
+    const year = years.length===1 ? Number(years[0]) : null;
+    const search = ['title','abstract','keywords'].map(k=>getValue(record,k)).join(' ').toLowerCase();
+    const hit = includeAny.some(keyword=>search.includes(keyword));
+    const exclusion = (rules.exclude || []).find(x=>x?.keyword?.trim() && search.includes(x.keyword.trim().toLowerCase()));
+    let action='include', reason='';
+    if (record._parse_error) {
+      action='pending'; reason='parse_error';
+    } else if (!year) {
+      action='pending'; reason=yearText ? 'invalid_year' : 'missing_year';
+    } else if (year<time.start_year || year>time.end_year) {
+      action='exclude'; reason='outside_time_window';
+    } else if (required.length && !required.some(k=>getValue(record,k).trim())) {
+      action='pending'; reason='missing_required_field';
+    } else if (includeAny.length && !hit) {
+      action='exclude'; reason='include_keyword_not_found';
+    } else if (languages.length && !languages.includes(record._lang)) {
+      action='exclude'; reason='language_not_allowed';
+    } else if (exclusion && !(hit && priority)) {
+      action='exclude'; reason=exclusion.reason || 'exclude_keyword_match';
+    } else if (exclusion) {
+      record._include_protected=true;
+      record._would_exclude_reason=exclusion.reason || 'exclude_keyword_match';
     }
-    sourceDistribution[source]++;
-    
-    // Count actual DB vs Other sources (not estimated ratio)
-    if (source === 'Unknown' || source.includes('Gray') || source.includes('gray')) {
-      identified_other++;
-    } else {
-      identified_db++;
-    }
+    record._matches_include=hit;
+    recommendations.set(record.record_id,{action,reason});
+    if (action==='pending') pending.push({...record,_pending_reason:reason});
+    else if (action==='exclude') excluded.push({...record,_exclude_reason:reason,_exclude_stage:'rule_suggestion'});
+    else included.push(record);
+  }
+  if (typeof upsertScreeningDecisionSafe==='function' && typeof appendAuditEventsSafe==='function') {
+    const events=[];
+    recommendations.forEach(({action,reason},recordId)=>{
+      const exclusionReason=action==='exclude' ? normalizeAuditExclusionReason(reason) || 'other' : '';
+      const entry=upsertScreeningDecisionSafe({
+        recordId,stage: 'title_abstract',decision:action,exclusionReason,reviewerId:'system_rule',
+        source: 'rule',notes:reason,metadata:{originalReason:reason,recommendationOnly:true},
+      },{persist:false});
+      events.push({eventType: 'rule_screening_decision',recordId,stage: 'title_abstract',
+        after:{stage: 'title_abstract',decision:action,exclusionReason,decisionId:entry?.decisionId || ''},
+        reason,source: 'rule',metadata:{originalReason:reason,recommendationOnly:true}});
+    });
+    appendAuditEventsSafe(events,{persist:false});
+  }
+  const previous = typeof screeningResults==='undefined' ? null : screeningResults;
+  const sources = previous?.acquisitionRoutes || {};
+  // The raw files remain in uploadedData. This compact inventory and the
+  // decision/audit tables are sufficient to replay counts without abstracts.
+  const intakeRecords = dedup.prepared.map((record,index)=>{
+    const id=record.record_id;
+    const proposal=recommendations.get(id);
+    const route=String((Object.hasOwn(sources,id) ? sources[id] : record.acquisition_route || record.acquisitionRoute) || '').trim().toLowerCase();
+    const acquisition_route=['database','register','other'].includes(route) ? route : 'unspecified';
+    sourceDistribution[acquisition_route]++;
+    return {
+      record_id:id,report_id:record.report_id || record.reportId || id,study_id:record.study_id || record.studyId || '',
+      _source_digest:AUDIT_ENGINE.sourceRecordDigest(data[index]),
+      acquisition_route,_sourceFile:record._sourceFile || record._source_file || record.source_file || '',
+      source_database:record.source_database || record.database || '',
+      _rule_action:proposal?.action || '',_rule_reason:proposal?.reason || '',
+    };
   });
-
-  // vNext: route app-facing hard dedup through the shared engine
-  const dedupSummary = runDedupForScreening(data);
-  const deduped = dedupSummary.deduped;
-  const duplicates = dedupSummary.duplicates;
-  const candidateDuplicates = dedupSummary.candidateDuplicates;
-
-  // Apply time window - v3.0: improved year parsing
-  const inTimeWindow = deduped.filter(row => {
-    const yearValue = getValue(row, 'year');
-    
-    // Try to extract year from various formats
-    let year = null;
-    if (yearValue) {
-      // Try direct parsing
-      year = parseInt(yearValue);
-      
-      // If failed, try to extract 4-digit year from string
-      if (isNaN(year)) {
-        const match = String(yearValue).match(/\b(19|20)\d{2}\b/);
-        if (match) {
-          year = parseInt(match[0]);
-        }
-      }
-    }
-    
-    // Log records with invalid years for debugging
-    if (!year || isNaN(year)) {
-      console.log(`⚠️ 年份缺失或无法解析: "${yearValue}" - 标题: ${getValue(row, 'title').substring(0, 50)}...`);
-      return false; // Exclude records with missing/invalid year
-    }
-    
-    const inRange = year >= rules.time_window.start_year && year <= rules.time_window.end_year;
-    if (!inRange) {
-      console.log(`⏰ 年份超出范围: ${year} (范围: ${rules.time_window.start_year}-${rules.time_window.end_year}) - ${getValue(row, 'title').substring(0, 50)}...`);
-    }
-    return inRange;
-  });
-
-  // Apply include keywords - only filter if keywords are actually specified (not empty)
-  let withIncludeKW = inTimeWindow;
-  const validKeywords = (rules.include_any || []).filter(kw => kw && kw.trim());
-  console.log('🔍 Keyword filtering debug:');
-  console.log('  - Valid keywords:', validKeywords);
-  console.log('  - Keywords count:', validKeywords.length);
-  if (validKeywords.length > 0) {
-    withIncludeKW = inTimeWindow.filter(row => {
-      const text = (getValue(row, 'title') + ' ' + getValue(row, 'abstract') + ' ' + getValue(row, 'keywords')).toLowerCase();
-      const matched = validKeywords.some(kw => {
-        const normalized = kw.toLowerCase();
-        const found = text.includes(normalized);
-        if (found) {
-          console.log(`  ✓ Matched keyword "${kw}" in: ${getValue(row, 'title').substring(0, 50)}...`);
-        }
-        return found;
-      });
-      return matched;
-    });
-    console.log(`  - After keyword filter: ${withIncludeKW.length} records (was ${inTimeWindow.length})`);
-  }
-
-  // Apply required fields - v3.0: very lenient
-  // Only apply if fields are specified AND at least one field is mapped
-  let withRequiredFields = withIncludeKW;
-  const mappedRequiredFields = (rules.required_one_of || []).filter(field => columnMapping[field]);
-  
-  if (mappedRequiredFields.length > 0) {
-    withRequiredFields = withIncludeKW.filter(row => {
-      // At least one of the MAPPED required fields has a value
-      return mappedRequiredFields.some(field => {
-        const value = getValue(row, field);
-        return value && value.trim().length > 0;
-      });
-    });
-  } else {
-    // If no required fields are mapped, keep all records
-    console.log('💡 没有映射到必填字段，保留所有文献');
-  }
-
-  // Apply language filter - only filter if languages are actually selected
-  let withLanguage = withRequiredFields;
-  if (rules.language && rules.language.allow && rules.language.allow.length > 0) {
-    withLanguage = withRequiredFields.filter(row => {
-      return rules.language.allow.includes(row._lang);
-    });
-  }
-
-  // v3.0: Debug - log filtering stages
-  if (data.length > 50) {
-    console.log('📊 筛选阶段日志:', {
-      '原始': data.length,
-      '去重后': deduped.length,
-      '时间窗口': inTimeWindow.length,
-      '包含关键词': withIncludeKW.length,
-      '必填字段': withRequiredFields.length,
-      '语言筛选': withLanguage.length,
-      '规则.include_any': rules.include_any,
-      '规则.required_one_of': rules.required_one_of,
-      '规则.language.allow': rules.language.allow,
-      '前5条的语言': withRequiredFields.slice(0, 5).map(r => ({ 
-        title: r.title?.substring(0, 30), 
-        lang: r._lang 
-      }))
-    });
-    
-    // Check why required fields might be failing
-    if (withRequiredFields.length === 0 && withIncludeKW.length > 0) {
-      console.warn('⚠️ 所有文献被必填字段过滤掉了！');
-      console.log('检查前3条记录的字段:', withIncludeKW.slice(0, 3).map(r => ({
-        title: getValue(r, 'title'),
-        abstract: getValue(r, 'abstract'),
-        columnMapping
-      })));
-    }
-    
-    // Check why language filter might be failing
-    if (withLanguage.length === 0 && withRequiredFields.length > 0) {
-      console.warn('⚠️ 所有文献被语言筛选过滤掉了！');
-      console.log('检查前3条记录的语言:', withRequiredFields.slice(0, 3).map(r => ({
-        title: r.title?.substring(0, 30),
-        _lang: r._lang,
-        allowed: rules.language.allow
-      })));
-    }
-  }
-
-  // v1.7: Mark records matching include keywords for priority protection
-  const validIncludeKW = (rules.include_any || []).filter(kw => kw && kw.trim());
-  if (validIncludeKW.length > 0) {
-    withLanguage.forEach(row => {
-      const text = (getValue(row, 'title') + ' ' + getValue(row, 'abstract') + ' ' + getValue(row, 'keywords')).toLowerCase();
-      row._matches_include = validIncludeKW.some(kw => text.includes(kw.toLowerCase()));
-    });
-  } else {
-    withLanguage.forEach(row => { row._matches_include = false; });
-  }
-
-  const priorityToggle = typeof document !== 'undefined' && document.getElementById
-    ? document.getElementById('includePriorityToggle')
-    : null;
-  const includePriority = priorityToggle ? priorityToggle.checked !== false : true;
-
-  // Apply exclude keywords (title/abstract screening)
-  const excluded_ta = [];
-  const afterTA = [];
-  let protectedCount = 0;
-
-  withLanguage.forEach(row => {
-    const text = (getValue(row, 'title') + ' ' + getValue(row, 'abstract') + ' ' + getValue(row, 'keywords')).toLowerCase();
-    let excluded = false;
-    let reason = '';
-
-    for (const excl of rules.exclude) {
-      if (text.includes(excl.keyword.toLowerCase())) {
-        excluded = true;
-        reason = excl.reason;
-        break;
-      }
-    }
-
-    if (excluded && row._matches_include && includePriority) {
-      row._include_protected = true;
-      row._would_exclude_reason = reason;
-      afterTA.push(row);
-      protectedCount++;
-    } else if (excluded) {
-      excluded_ta.push({ ...row, _exclude_reason: reason, _exclude_stage: 'title/abstract' });
-    } else {
-      afterTA.push(row);
-    }
-  });
-
-  // v3.0: Fulltext stage - replaced with manual review tracking structure
-  // This will be populated by user in Step 4
-  const excluded_ft = [];
-  const included = afterTA; // Default: all pass to fulltext stage for user review
-
-  if (typeof upsertScreeningDecisionSafe === 'function' && typeof appendAuditEventsSafe === 'function') {
-    const decisionEvents = [];
-    excluded_ta.forEach((record, index) => {
-      const recordId = getRecordAuditId(record, index);
-      const exclusionReason = normalizeAuditExclusionReason(record._exclude_reason);
-      upsertScreeningDecisionSafe({
-        recordId,
-        stage: 'title_abstract',
-        decision: 'exclude',
-        exclusionReason,
-        reviewerId: 'system_rule',
-        source: 'rule',
-        notes: record._exclude_reason || '',
-        metadata: {
-          originalReason: record._exclude_reason || '',
-        },
-      }, { persist: false });
-      decisionEvents.push({
-        eventType: 'rule_screening_decision',
-        recordId,
-        after: {
-          stage: 'title_abstract',
-          decision: 'exclude',
-          exclusionReason,
-        },
-        reason: exclusionReason || 'other',
-        source: 'rule',
-        metadata: {
-          originalReason: record._exclude_reason || '',
-        },
-      });
-    });
-    included.forEach((record, index) => {
-      const recordId = getRecordAuditId(record, index);
-      upsertScreeningDecisionSafe({
-        recordId,
-        stage: 'title_abstract',
-        decision: 'include',
-        reviewerId: 'system_rule',
-        source: 'rule',
-      }, { persist: false });
-      decisionEvents.push({
-          eventType: 'rule_screening_decision',
-        recordId,
-        after: {
-          stage: 'title_abstract',
-          decision: 'include',
-          exclusionReason: '',
-        },
-        source: 'rule',
-      });
-    });
-    appendAuditEventsSafe(decisionEvents, { persist: false });
-  }
-
   return {
-    counts: {
-      identified_db,
-      identified_other,
-      duplicates: dedupSummary.counts.duplicates,
-      after_dupes: dedupSummary.counts.after_dupes,
-      candidate_duplicates: dedupSummary.counts.candidate_duplicates,
-      screened: withLanguage.length,
-      excluded_ta: excluded_ta.length,
-      fulltext: afterTA.length,
-      excluded_ft: excluded_ft.length,
-      included: included.length
+    counts:{
+      identified_db:sourceDistribution.database,identified_register:sourceDistribution.register,
+      identified_other:sourceDistribution.other,identified_unknown:sourceDistribution.unspecified,
+      identified_total:intakeRecords.length,...dedup.counts,
+      metadata_pending:pending.length,pending_ta:included.length+excluded.length,
+      screened:0,excluded_ta:0,fulltext:0,excluded_ft:0,included:0,studiesIncluded:null,
     },
-    sourceDistribution, // v3.0: For accurate PRISMA identification display
-    included,
-    excluded: [...excluded_ta, ...excluded_ft],
-    duplicates,
-    candidateDuplicates,
-    rules
+    intakeRecords,sourceDistribution,acquisitionRoutes:{...sources},
+    studyMappings:{...previous?.studyMappings},reportMappings:{...previous?.reportMappings},
+    // Before display these are recommendation lists only, never a final table.
+    included,excluded,pending,fulltextRecords:[],
+    duplicates:dedup.duplicates,candidateDuplicates:dedup.candidateDuplicates,rules,
   };
+}
+
+// Compact intake is a workflow index, never an alternate bibliographic source.
+const PRISMA_INTAKE_FIELDS = new Set(['record_id','report_id','study_id','_source_digest',
+  'acquisition_route','_sourceFile','source_database','_rule_action','_rule_reason']);
+
+function getPrismaSourceIssues(s, data) {
+  if (!Array.isArray(s?.intakeRecords) || s.reviewerSeedSlot) return [];
+  if (!Array.isArray(data) || s.intakeRecords.length!==data.length) return ['source_count_mismatch'];
+  const key=r=>String(r?.record_id || r?.recordId || r?.id || r?._engine_record_id || '').trim();
+  const byId=new Map(data.map(r=>[key(r),r]));
+  const seen=new Set();
+  for (const item of s.intakeRecords) {
+    if (!item || Object.keys(item).some(field=>!PRISMA_INTAKE_FIELDS.has(field))) {
+      return ['source_inventory_field_mismatch'];
+    }
+    const id=key(item);
+    if (!id || seen.has(id) || !byId.has(id)) return ['source_record_id_mismatch'];
+    seen.add(id);
+    if (!item._source_digest || item._source_digest!==AUDIT_ENGINE.sourceRecordDigest(byId.get(id))) {
+      return ['source_record_content_mismatch'];
+    }
+  }
+  return [];
+}
+
+function getPrismaLedgerOptions() {
+  const s=screeningResults || {};
+  const review=typeof getScreeningDecisionOptions==='function' ? getScreeningDecisionOptions() : {};
+  const options={projectId:review.projectId || currentProjectId,reviewMode:review.reviewMode || (isDualReviewMode ? 'dual' : 'single')};
+  if (s.reviewerSeedSlot || !Array.isArray(s.intakeRecords)) return options;
+  return {...options,sourceIssues:getPrismaSourceIssues(s,uploadedData),
+    intakeRecords:s.intakeRecords,duplicates:s.duplicates,pending:s.metadataHolds || s.pending,
+    candidateDuplicates:s.candidateDuplicates,studyMappings:s.studyMappings,reportMappings:s.reportMappings};
+}
+
+function prismaDisplayCounts(snapshot,s) {
+  const c=snapshot.counts;
+  return {
+    identified_db:c.identifiedDatabase ?? s.counts.identified_db ?? 0,
+    identified_register:c.identifiedRegister || 0,identified_other:c.identifiedOther ?? s.counts.identified_other ?? 0,
+    identified_unknown:c.identifiedUnspecified || 0,identified_total:c.recordsImported,
+    duplicates:c.duplicatesRemoved,after_dupes:c.recordsAfterDeduplication ?? s.counts.after_dupes ?? 0,
+    candidate_duplicates:s.candidateDuplicates?.length || 0,candidates_pending:c.candidatesPending || 0,
+    metadata_pending:c.metadataPending || 0,automation_excluded:c.automationExcluded || 0,
+    pending_ta:c.pendingTitleAbstract || 0,screened:c.titleAbstractScreened || 0,
+    excluded_ta:c.titleAbstractExcluded,sought:c.reportsSought || 0,
+    not_retrieved:c.reportsNotRetrieved || 0,pending_ft:c.pendingFullTextReview || 0,
+    fulltext:c.fullTextAssessed,excluded_ft:c.fullTextExcluded,
+    included:c.reportsIncluded,studiesIncluded:c.studiesIncluded,unmapped:c.reportsUnmapped || 0,
+    reconciled:snapshot.reconciled,
+    draft:!s.reviewFinalization || (typeof canExportFinalResults==='function' && !canExportFinalResults({silent:true})) ||
+      !snapshot.reconciled || c.studiesIncluded===null || !!(c.metadataPending || c.pendingTitleAbstract ||
+      c.pendingFullTextReview || c.candidatesPending || c.identifiedUnspecified),
+  };
+}
+
+function refreshPrismaLedger() {
+  const s=screeningResults;
+  if (!s || s.reviewerSeedSlot || !AUDIT_ENGINE?.buildPrismaCountsJson) return null;
+  const options=getPrismaLedgerOptions();
+  const snapshot=AUDIT_ENGINE.buildPrismaCountsJson(screeningDecisions,auditEvents,options);
+  if (!s.counts) s.counts={};
+  if (!Array.isArray(s.intakeRecords)) {
+    // Keep the old project and its raw choices readable. A historical diagram
+    // without a keyed inventory cannot be certified by backfilling records.
+    s.counts={...s.counts,studiesIncluded:snapshot.counts.studiesIncluded,draft:true,reconciled:false};
+    return snapshot;
+  }
+  if (options.sourceIssues.length) {
+    // Never bind a vote to whichever title now occupies the previous position.
+    // Keep the source and decision history, but withdraw the effective tables.
+    s.reviewFinalization=null;
+    s.fulltextRecords=[]; s.included=[]; s.excluded=[]; s.notRetrieved=[];
+    s.counts=prismaDisplayCounts(snapshot,s);
+    return snapshot;
+  }
+  const rawById=new Map(uploadedData.map((r,i)=>[getRecordAuditId(r,i),r]));
+  const retained=new Map();
+  // Retain the original hold for a withdrawn judgement. The active pending
+  // table, like included/excluded, must reflect only the current projection.
+  s.metadataHolds ||= (s.pending || []).map(r=>({record_id:r.record_id,_pending_reason:r._pending_reason}));
+  s.pending=[]; s.fulltextRecords=[]; s.included=[]; s.excluded=[]; s.notRetrieved=[];
+  s.sourceDistribution={database:0,register:0,other:0,unspecified:0};
+  for (const row of snapshot.ledger) {
+    s.sourceDistribution[row.acquisitionRoute]++;
+    if (row.disposition==='duplicate') continue;
+    const original=rawById.get(row.recordId);
+    const item=s.intakeRecords[row.intakeIndex];
+    const record={...original,record_id:row.recordId,report_id:row.reportId || item.report_id,
+      _source_digest:item._source_digest,_sourceFile:item._sourceFile,source_database:item.source_database,
+      _rule_action:item._rule_action,_rule_reason:item._rule_reason,acquisition_route:row.acquisitionRoute,
+      study_id:Object.hasOwn(s.studyMappings || {},row.recordId) ? s.studyMappings[row.recordId] : item.study_id};
+    // Do not let a stale imported alias undo an explicitly cleared mapping.
+    if (Object.hasOwn(record,'studyId')) record.studyId=record.study_id;
+    if (Object.hasOwn(record,'reportId')) record.reportId=record.report_id;
+    const ids=globalThis.DedupEngine.collectIdentifiers(record);
+    record._typed_identifiers=true;
+    for (const type of ['doi','pmid','pmcid']) {
+      const value=ids.find(id=>id.type===type)?.canonical || '';
+      if (value || record[type]) record[type]=value.replace(/^pmid:/,'');
+    }
+    retained.set(row.recordId,record);
+    if (row.disposition==='metadata_pending') s.pending.push({...record,_pending_reason:row.reason});
+    if (row.reportId) s.fulltextRecords.push(record);
+    if (row.disposition==='included') s.included.push(record);
+    if (row.disposition==='not_retrieved') s.notRetrieved.push(record);
+    if (['title_excluded','automation_excluded','fulltext_excluded'].includes(row.disposition)) {
+      s.excluded.push({...record,_exclude_reason:row.reason,
+        _exclude_stage:row.disposition==='fulltext_excluded' ? 'fulltext' : row.disposition==='title_excluded' ? 'title/abstract' : 'automation'});
+    }
+  }
+  for (const dup of s.duplicates || []) {
+    const target=retained.get(dup._retained_record_id);
+    if (target) (target._duplicate_record_ids ||= []).push(dup.record_id);
+  }
+  s.counts=prismaDisplayCounts(snapshot,s);
+  return snapshot;
 }
 
 function getValue(row, field) {
@@ -7848,6 +7645,9 @@ function getValue(row, field) {
   if (field === 'abstract') {
     return getPreferredAbstractValue(row);
   }
+  // Once typed, a blank DOI is authoritative. A generic dc:identifier
+  // (e.g., a PMID) must not leak into the DOI field of RIS or BibTeX.
+  if (field === 'doi' && row._typed_identifiers) return row.doi || '';
 
   const directValue = row[field];
   if (directValue !== undefined && directValue !== null && String(directValue).trim()) {
@@ -7923,9 +7723,11 @@ function updateStep4EntryLock() {
   const btn = document.getElementById('btnGoStep4');
   if (!btn) return;
 
-  const ready = !!screeningResults && Array.isArray(screeningResults.included);
+  const ready = !!screeningResults && Array.isArray(screeningResults.included) &&
+    (!screeningResults.intakeRecords || screeningResults.fulltextRecords?.length > 0 ||
+      !(screeningResults.counts.pending_ta || screeningResults.counts.metadata_pending));
   btn.disabled = !ready;
-  btn.title = ready ? '' : '请先在第3步完成自动筛选';
+  btn.title = ready ? '' : (document.documentElement.lang==='en' ? 'Confirm title decisions first' : '请先在第 3 步确认题摘决定');
 }
 
 function renderFilterRulesOverview(rules) {
@@ -8066,6 +7868,7 @@ function flattenCandidateDuplicatesForExport(candidateDuplicates) {
       left_journal: String(left.journal || ''),
       left_pages: String(left.pages || ''),
       left_identifier: String(left.identifier_raw || left.doi || ''),
+      left_doi: left.doi || '', left_pmid: left.pmid || '', left_pmcid: left.pmcid || '',
       right_record_id: String(right.record_id || right.id || ''),
       right_title: String(right.title || ''),
       right_authors: String(right.authors || ''),
@@ -8073,6 +7876,7 @@ function flattenCandidateDuplicatesForExport(candidateDuplicates) {
       right_journal: String(right.journal || ''),
       right_pages: String(right.pages || ''),
       right_identifier: String(right.identifier_raw || right.doi || ''),
+      right_doi: right.doi || '', right_pmid: right.pmid || '', right_pmcid: right.pmcid || '',
     };
   });
 }
@@ -8276,37 +8080,232 @@ function renderConservativeAiQueuePanel() {
   `;
 }
 
+function setPrismaTitleDecision(recordId, choice, reason, batch) {
+  if (!['include','exclude','pending'].includes(choice)) return;
+  const originalReason=choice==='exclude' ? reason.trim() || 'other' : '';
+  const before=screeningDecisions.find(d=>d.recordId===recordId && d.stage==='title_abstract' && d.reviewerId==='title_reviewer');
+  const entry=upsertScreeningDecisionSafe({
+    recordId,stage: 'title_abstract', reviewerId:'title_reviewer',decision:choice,source:'human',
+    exclusionReason:originalReason ? normalizeAuditExclusionReason(originalReason) || 'other' : '',
+    notes:originalReason,metadata:{originalReason,acceptedBatch:!!batch,reviewMode:'single'},
+  },{persist:false});
+  return {eventType:'manual_screening_decision',stage: 'title_abstract',recordId,
+    before:before || null,after:entry,source:'human',reason:originalReason};
+}
+
+function changePrismaCandidate(pairIndex,selection) {
+  const s=screeningResults, pair=s.candidateDuplicates[pairIndex];
+  const before={selection:pair.review_decision || 'needs_review',retainedRecordId:pair.retainedRecordId || ''};
+  const retained=selection==='keep_left' ? pair.leftRecord : selection==='keep_right' ? pair.rightRecord : null;
+  const duplicate=retained===pair.leftRecord ? pair.rightRecord : pair.leftRecord;
+  const previous=s.duplicates.filter(d=>d._manual_pair_index!==pairIndex);
+  if (retained && previous.some(d=>[retained.record_id,duplicate.record_id].includes(d.record_id)
+    || duplicate.record_id===d._retained_record_id)) {
+    showToast(document.documentElement.lang==='en' ? 'Resolve the linked duplicate first.' : '请先处理已关联的重复记录。','warning');
+    return null;
+  }
+  s.duplicates=previous;
+  if (retained) s.duplicates.push({...duplicate,_manual_duplicate:true,_manual_pair_index:pairIndex,
+    _retained_record_id:retained.record_id,_dedup_reason_code:'human_confirmed_duplicate'});
+  pair.review_decision=retained ? 'duplicate' : selection;
+  pair.retainedRecordId=retained?.record_id || '';
+  return {eventType:'candidate_duplicate_reviewed',recordId:pair.leftRecord.record_id,source:'human',before,
+    after:{selection:pair.review_decision,retainedRecordId:pair.retainedRecordId,rightRecordId:pair.rightRecord.record_id}};
+}
+
+function renderPrismaPanels(snapshot) {
+  const s=screeningResults;
+  const titlePanel=document.getElementById('m1-title-review'), mapping=document.getElementById('m1-study-mapping');
+  if (!titlePanel || !mapping || !s) return;
+  const t=(zh,en)=>document.documentElement.lang==='en' ? en : zh;
+  const esc=escapeHTML;
+  if (!snapshot || !Array.isArray(s.intakeRecords)) {
+    const legacy=t('旧项目没有完整的逐条台账。请先另存备份，再对照原始题录与决定核查，现有结果仅作草稿。',
+      'This legacy project has no complete intake ledger. Save a separate backup and recheck the source records and decisions. Draft only.');
+    titlePanel.textContent=mapping.textContent=s.reviewerSeedSlot ? '' : legacy;
+    return;
+  }
+  if (snapshot.issues.some(issue=>issue.startsWith('source_'))) {
+    titlePanel.textContent=mapping.textContent=t(
+      '草稿：原始题录和筛选台账不一致。已暂停纳排与正式导出。请保留原备份，核对并恢复同一份完整项目。',
+      'Draft: the source records differ from the screening ledger. Review and final export are paused. Keep the original backup and restore a matching project.');
+    return;
+  }
+  const c=snapshot.counts, rows=snapshot.ledger;
+  const labels={
+    missing_year:t('缺年份','Missing year'), invalid_year:t('年份待核','Invalid or ambiguous year'),
+    missing_required_field:t('缺必填字段','Missing required field'),parse_error:t('解析失败，核对原文件后重新导入','Parse error: verify the original and reimport'),
+    outside_time_window:t('年份超出范围','Outside time window'), include_keyword_not_found:t('未命中包含词','No inclusion keyword'),
+    language_not_allowed:t('语言不符','Language mismatch'), exclude_keyword_match:t('排除词命中','Exclusion keyword'),
+  };
+  const summary=`<p role="status"><strong>${s.counts.draft ? t('草稿','Draft') : t('当前计数已核对','Current flow reconciled')}</strong> ·
+    ${t('注册平台','Register')} ${c.identifiedRegister} · ${t('获取途径未登记','Unspecified route')} ${c.identifiedUnspecified} ·
+    ${t('元数据待核','Check metadata')} ${c.metadataPending} · ${t('题摘待审','Awaiting title review')} ${c.pendingTitleAbstract} ·
+    ${t('请求全文','Sought')} ${c.reportsSought} · ${t('未获取','Not retrieved')} ${c.reportsNotRetrieved} ·
+    ${t('待获取或复核','Awaiting retrieval/review')} ${c.pendingFullTextReview} ·
+    ${t('纳入报告','Included reports')} <strong>${c.reportsIncluded}</strong> ·
+    ${t('纳入研究','Included studies')} <strong>${c.studiesIncluded ?? t('未确认','Unconfirmed')}</strong></p>
+    <p role="alert" ${snapshot.reconciled?'hidden':''}>${t('请核对重复的记录或报告编号。','Resolve duplicate record or report IDs.')} <span>${esc(snapshot.issues.join(', '))}</span></p>`;
+  const originals=new Map(uploadedData.map((record,i)=>[getRecordAuditId(record,i),record]));
+  const original=row=>originals.get(row.recordId) || {};
+  const option=(key,label,current)=>`<option value="${key}"${key===current?' selected':''}>${esc(label)}</option>`;
+  const groupFiles=[...new Set(rows.map(row=>row.sourceFile))];
+  const routes=groupFiles.map((file,index)=>{
+    const existing=new Set(rows.filter(r=>r.sourceFile===file).map(r=>r.acquisitionRoute));
+    const current=existing.size===1 ? [...existing][0] : 'mixed';
+    return `<label style="display:block;overflow-wrap:anywhere;margin:6px 0">${esc(file || t('未命名来源','Untitled source'))}
+      <select class="m1-route" data-file-index="${index}">
+        ${current==='mixed' ? option('mixed',t('混合途径','Mixed routes'),current) : ''}
+        ${option('unspecified',t('未登记','Unspecified'),current)}
+        ${option('database',t('数据库','Database'),current)}
+        ${option('register',t('注册平台','Register'),current)}
+        ${option('other',t('其他途径','Other'),current)}
+      </select></label>`;
+  }).join('');
+  const compareRecord=r=>`<div style="overflow-wrap:anywhere"><strong>${esc(r.record_id)}</strong> · ${esc(r.title || '')}
+    · ${esc(r.authors || '')} · ${esc(r.year || '')} · ${esc(r.journal || '')} · ${esc(r.pages || '')}
+    · DOI ${esc(r.doi || '—')} · PMID ${esc(r.pmid || '—')} · ${esc(r._sourceFile || '')}</div>`;
+  const candidates=s.candidateDuplicates || [];
+  const candidateHtml=candidates.map((pair,index)=>{
+    const current=pair.retainedRecordId ? (pair.retainedRecordId===pair.leftRecord.record_id ? 'keep_left':'keep_right') : pair.review_decision;
+    return `<div style="border-top:1px solid var(--color-border);padding:8px 0">
+        ${compareRecord(pair.leftRecord)}${compareRecord(pair.rightRecord)}
+        <label>${esc(pair.reason?.code)} ${esc((pair.reason?.evidence?.conflicts || []).join(', '))}
+        <select class="m1-candidate-decision" data-pair-index="${index}">
+          ${option('needs_review',t('待核，保留两条','Pending: keep both'),current)}
+          ${option('not_duplicate',t('不是重复，保留两条','Distinct: keep both'),current)}
+          ${option('keep_left',t('确认重复，保留首条','Duplicate: keep first'),current)}
+          ${option('keep_right',t('确认重复，保留次条','Duplicate: keep second'),current)}
+        </select></label></div>`;
+  }).join('');
+  const manual=new Map(screeningDecisions.filter(d=>d.stage==='title_abstract' && d.reviewerId==='title_reviewer').map(d=>[d.recordId,d]));
+  const undecided=new Set(candidates.filter(p=>!p.review_decision || p.review_decision==='needs_review')
+    .flatMap(p=>[p.leftRecord.record_id,p.rightRecord.record_id]));
+  const eligible=rows.filter(r=>r.disposition!=='duplicate');
+  const batch=eligible.filter(r=>r.disposition==='title_pending' && r.ruleRecommendation==='include'
+    && (!r.decisionSource || r.decisionSource==='rule') && !manual.has(r.recordId) && !undecided.has(r.recordId)
+    && r.reason!=='uncertain');
+  const pageSize=100;
+  const page=Math.max(0,Math.min(Number(titlePanel.dataset.page || 0),Math.ceil(eligible.length/pageSize)-1));
+  const pageHtml=eligible.slice(page*pageSize,(page+1)*pageSize).map(row=>{
+    const record=original(row), id=esc(row.recordId);
+    const selection=row.reportId ? 'include' : row.disposition==='title_excluded' ? 'exclude' : 'pending';
+    const why=selection==='exclude' ? row.reason : row.ruleRecommendation==='exclude' ? row.ruleReason : '';
+    const suggestion=row.ruleRecommendation==='include' ? t('建议送全文','Suggest seeking') : labels[row.ruleReason] || row.ruleReason;
+    return `<tr data-record-id="${id}"><td style="white-space:normal;min-width:12em;overflow-wrap:anywhere">
+      <details><summary>${id} · ${esc(getValue(record,'title') || t('无标题','Untitled'))} (${esc(getValue(record,'year') || '—')})</summary>
+        <p style="white-space:pre-wrap">${esc(getValue(record,'abstract') || t('无摘要','No abstract'))}</p>
+        <p>${esc(getValue(record,'authors'))} · ${esc(getValue(record,'journal'))} · ${esc(row.sourceFile)}</p></details>
+        <small>${esc(suggestion)}</small></td>
+      <td><select class="m1-ta-decision" aria-label="${t('题摘决定','Review')} ${id}"${row.ruleReason==='parse_error'?' disabled':''}>
+        ${option('pending',t('暂缓','Pending'),selection)}${option('include',t('送全文','Seek report'),selection)}${option('exclude',t('排除','Exclude'),selection)}
+      </select><br><input class="m1-ta-reason" style="width:10em" value="${esc(why)}" aria-label="${t('排除理由','Exclusion reason')} ${id}"
+        placeholder="${t('排除理由','Exclusion reason')}"></td></tr>`;
+  }).join('');
+  titlePanel.innerHTML=`<h3>${t('题摘人工复核（单人）','Title & abstract review (single reviewer)')}</h3>${summary}
+    <p>${t('先按实际检索途径登记每个文件。混合途径可在导入表的 acquisition_route 列逐条填写。','Declare the retrieval route for each file. For mixed files, supply acquisition_route per row at import.')}</p>${routes}
+    ${candidates.length ? `<details open><summary>${t('疑似重复待核，未确认前不扣数','Potential duplicates: retained until confirmed')} · ${c.candidatesPending}</summary>${candidateHtml}</details>` : ''}
+    <p>${t('展开题名查看摘要。规则不是决定；缺年份请单条核查后再判。','Expand a title to read the abstract. Rules are suggestions only. Verify missing dates individually.')}</p>
+    <button type="button" class="btn btn-secondary" id="m1-accept-recommended" ${batch.length?'':'disabled'}>${t('采纳待送全文建议','Accept seek recommendations')} (${batch.length})</button>
+    <div style="overflow:auto;max-height:32rem"><table style="width:100%"><thead><tr><th>${t('题名 / 建议','Title / suggestion')}</th><th>${t('我的决定','My decision')}</th></tr></thead><tbody>${pageHtml}</tbody></table></div>
+    ${eligible.length>pageSize ? `<button type="button" data-page="${page-1}" ${page?'':'disabled'}>‹</button> ${page+1}/${Math.ceil(eligible.length/pageSize)} <button type="button" data-page="${page+1}" ${(page+1)*pageSize<eligible.length?'':'disabled'}>›</button>`:''}`;
+  const mappedRows=rows.filter(r=>r.disposition==='included').map(row=>`<tr data-record-id="${esc(row.recordId)}">
+      <td style="white-space:normal;overflow-wrap:anywhere">${esc(row.recordId)} · ${esc(getValue(original(row),'title'))}</td>
+      <td><input class="m1-report-id" style="width:9em" aria-label="Report ID ${esc(row.recordId)}" value="${esc(row.reportId)}"></td>
+      <td><input class="m1-study-id" style="width:9em" aria-label="Study ID ${esc(row.recordId)}" value="${esc(row.studyId)}" placeholder="Study ID"></td></tr>`).join('');
+  mapping.innerHTML=`<h3>${t('研究映射','Study mapping')}</h3>${summary}
+    <p>${t('每份报告保留不同的报告编号。同一研究的多份报告填相同的研究编号。留空表示研究数未确认。更改在离开输入框时保存。',
+      'Use a distinct report ID per report. Repeat a study ID only for reports of the same study. Any blank study ID leaves the count unconfirmed. Changes save on blur.')}</p>
+    <div style="overflow:auto"><table style="width:100%"><thead><tr><th>${t('报告','Report')}</th><th>Report ID</th><th>Study ID</th></tr></thead><tbody>${mappedRows}</tbody></table></div>`;
+  function commit(entries,rerender=true) {
+    const events=entries.filter(Boolean);
+    if (events.length) appendAuditEventsSafe(events,{persist:false});
+    if (events.some(e=>e.stage==='title_abstract' || e.eventType==='candidate_duplicate_reviewed')) s.reviewFinalization=null;
+    const next=refreshPrismaLedger();
+    if (rerender) renderPrismaPanels(next);
+    else {
+      const updated=next.counts;
+      const alert=mapping.querySelector('[role="alert"]');
+      if (alert) {
+        alert.hidden=next.reconciled;
+        alert.querySelector('span').textContent=next.issues.join(', ');
+      }
+      const status=mapping.querySelector('[role="status"]');
+      if (status) status.textContent=(s.counts.draft?t('草稿','Draft'):t('当前计数已核对','Current flow reconciled'))+
+        ' · '+t('纳入报告','Reports')+' '+updated.reportsIncluded+' · '+t('纳入研究','Studies')+' '+(updated.studiesIncluded ?? t('未确认','Unconfirmed'))+
+        ' · '+t('尚未映射','Unmapped')+' '+updated.reportsUnmapped;
+    }
+    renderPrismaTotals(s.counts);
+    renderDedupReviewSummary(s);
+    updateStep4EntryLock();
+    persistCurrentProjectState();
+  }
+  titlePanel.onclick=event=>{
+    const control=event.target;
+    if (control.id==='m1-accept-recommended') commit(batch.map(row=>setPrismaTitleDecision(row.recordId,'include','',true)));
+    if (control.tagName==='BUTTON' && control.dataset.page!=null) {
+      titlePanel.dataset.page=control.dataset.page;
+      renderPrismaPanels(snapshot);
+    }
+  };
+  titlePanel.onchange=event=>{
+    const control=event.target, tr=control.closest('tr');
+    if (control.matches('.m1-route')) {
+      if (control.value==='mixed') return;
+      const file=groupFiles[Number(control.dataset.fileIndex)];
+      const updates={...s.acquisitionRoutes};
+      s.acquisitionRoutes=updates;
+      commit(s.intakeRecords.filter(r=>r._sourceFile===file).map(r=>{
+        const before=r.acquisition_route;
+        r.acquisition_route=control.value;
+        Object.defineProperty(updates,r.record_id,{value:control.value,enumerable:true,writable:true,configurable:true});
+        return {eventType:'acquisition_route_confirmed',recordId:r.record_id,source:'human',
+          before:{acquisitionRoute:before},after:{acquisitionRoute:control.value}};
+      }));
+    } else if (control.matches('.m1-candidate-decision')) commit([changePrismaCandidate(Number(control.dataset.pairIndex),control.value)]);
+    else if (tr && control.matches('.m1-ta-decision,.m1-ta-reason')) {
+      const decision=tr.querySelector('.m1-ta-decision').value;
+      if (control.matches('.m1-ta-reason') && decision!=='exclude') return;
+      commit([setPrismaTitleDecision(tr.dataset.recordId,decision,tr.querySelector('.m1-ta-reason').value,false)]);
+    }
+  };
+  mapping.onchange=event=>{
+    const control=event.target, tr=control.closest('tr');
+    if (!tr || !control.matches('.m1-study-id,.m1-report-id')) return;
+    const id=tr.dataset.recordId;
+    const reportId=tr.querySelector('.m1-report-id').value.trim() || id;
+    const studyId=tr.querySelector('.m1-study-id').value.trim();
+    const previous=s.included.find(r=>r.record_id===id);
+    s.studyMappings={...s.studyMappings,[id]:studyId};
+    s.reportMappings={...s.reportMappings,[id]:reportId};
+    commit([{eventType:'report_study_mapped',recordId:id,source:'human',
+      before:{reportId:previous?.report_id,studyId:previous?.study_id},after:{reportId,studyId}}],false);
+  };
+}
+
+function renderPrismaTotals(counts) {
+  const fields={'identified-db':'identified_db','identified-other':'identified_other','after-dupes':'after_dupes',
+    screened:'screened','excluded-ta':'excluded_ta',fulltext:'fulltext','excluded-ft':'excluded_ft',included:'included'};
+  for (const suffix of ['','-final']) {
+    for (const [dom,key] of Object.entries(fields)) {
+      const node=document.getElementById('stat-'+dom+suffix);
+      if (node) node.textContent=counts[key] ?? 0;
+    }
+    const target=document.getElementById(suffix?'svgPreviewFinal':'svgPreview');
+    const mode=document.querySelector('input[name="'+(suffix?'prismaModeFinal':'prismaMode')+'"]:checked')?.value || 'prisma2020';
+    if (target) target.innerHTML=generatePRISMASVG(counts,currentTheme,mode);
+  }
+}
+
 function displayResults(results) {
   if (!results || !results.counts) {
     showToast('没有可显示的结果，请先完成文献筛选', 'warning');
     return;
   }
   
-  const counts = results.counts;
-  
-  // Update Step 3 stats
-  document.getElementById('stat-identified-db').textContent = counts.identified_db || 0;
-  document.getElementById('stat-identified-other').textContent = counts.identified_other || 0;
-  document.getElementById('stat-after-dupes').textContent = counts.after_dupes || 0;
-  document.getElementById('stat-screened').textContent = counts.screened || 0;
-  document.getElementById('stat-excluded-ta').textContent = counts.excluded_ta || 0;
-  document.getElementById('stat-fulltext').textContent = counts.fulltext || 0;
-  document.getElementById('stat-excluded-ft').textContent = counts.excluded_ft || 0;
-  document.getElementById('stat-included').textContent = counts.included || 0;
-
-  // Update Step 5 stats (if exists)
-  const step5Exists = document.getElementById('stat-identified-db-final');
-  if (step5Exists) {
-    document.getElementById('stat-identified-db-final').textContent = counts.identified_db || 0;
-    document.getElementById('stat-identified-other-final').textContent = counts.identified_other || 0;
-    document.getElementById('stat-after-dupes-final').textContent = counts.after_dupes || 0;
-    document.getElementById('stat-screened-final').textContent = counts.screened || 0;
-    document.getElementById('stat-excluded-ta-final').textContent = counts.excluded_ta || 0;
-    document.getElementById('stat-fulltext-final').textContent = counts.fulltext || 0;
-    document.getElementById('stat-excluded-ft-final').textContent = counts.excluded_ft || 0;
-    document.getElementById('stat-included-final').textContent = counts.included || 0;
-  }
-
+  const snapshot=refreshPrismaLedger();
+  renderPrismaPanels(snapshot);
+  renderPrismaTotals(results.counts);
   renderDedupReviewSummary(results);
   renderFilterRulesOverview(results.rules || filterRules);
   renderScreeningDiagnostics(results);
@@ -8330,19 +8329,14 @@ function displayResults(results) {
   
   updateStep4EntryLock();
 
-  // Set default theme
-  currentTheme = 'subtle';
-  const svg = generatePRISMASVG(counts, currentTheme, getSelectedPrismaMode());
-  document.getElementById('svgPreview').innerHTML = svg;
-  
-  // Update Step 5 preview if exists (use prisma2020 as default for Step5)
-  const svgPreviewFinal = document.getElementById('svgPreviewFinal');
-  if (svgPreviewFinal) {
-    const modeFinal = document.querySelector('input[name="prismaModeFinal"]:checked')?.value || 'prisma2020';
-    const svgFinal = generatePRISMASVG(counts, currentTheme, modeFinal);
-    svgPreviewFinal.innerHTML = svgFinal;
+  // Bind once: navigating back from full text must not stack listeners.
+  const preview=document.getElementById('svgPreview');
+  if (preview?.dataset.m1Bound) {
+    renderQualityAssessmentShell();
+    renderImportJobShell();
+    return;
   }
-  
+  if (preview) preview.dataset.m1Bound='true';
   // Setup theme change listeners
   document.querySelectorAll('input[name="theme"]').forEach(radio => {
     radio.addEventListener('change', (e) => {
@@ -8433,7 +8427,7 @@ function updateThemePreviewFinal() {
 
 function getFulltextExclusionReasonStats(limit = 6) {
   if (!screeningResults || !Array.isArray(screeningResults.excluded)) return [];
-  const map = {};
+  const map = Object.create(null);
   screeningResults.excluded
     .filter(r => r && r._exclude_stage === 'fulltext' && r._exclude_reason)
     .forEach(r => {
@@ -8449,212 +8443,53 @@ function getFulltextExclusionReasonStats(limit = 6) {
 }
 
 function generatePRISMASVG(counts, theme = 'subtle', mode = 'prisma2020') {
-  const selectedMode = mode === 'simple' ? 'simple' : 'prisma2020';
-  const colors = (colorThemes[theme] || colorThemes.subtle).colors;
-  const themeName = (colorThemes[theme] || colorThemes.subtle).name;
-
-  const reasons = getFulltextExclusionReasonStats(6);
-  const reasonLines = reasons.length
-    ? reasons.map((r, i) => ({
-        text: `• ${r.reason}: ${r.count} 篇`,
-        yOffset: i * 18
-      }))
-    : [{ text: '• （暂无全文排除统计）', yOffset: 0 }];
-
-  if (selectedMode === 'simple') {
-    const width = 800;
-    const height = 1200;
-    const boxWidth = 200;
-    const boxHeight = 80;
-
-    return `
-      <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="arrowhead" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
-            <polygon points="0 0, 10 3, 0 6" fill="${colors.border}" />
-          </marker>
-        </defs>
-
-        <!-- Identification -->
-        <rect x="50" y="20" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.identified}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="150" y="50" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">识别: 数据库</text>
-        <text x="150" y="70" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.identified_db}</text>
-
-        <rect x="300" y="20" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.identified}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="400" y="50" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">识别: 其他来源</text>
-        <text x="400" y="70" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.identified_other}</text>
-
-        <!-- Duplicates removed -->
-        <rect x="550" y="140" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.duplicates}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="650" y="170" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">去除重复</text>
-        <text x="650" y="190" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.duplicates}</text>
-
-        <line x1="275" y1="100" x2="275" y2="140" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-        <line x1="275" y1="140" x2="650" y2="140" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5"/>
-
-        <!-- After deduplication -->
-        <rect x="175" y="140" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.screened}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="275" y="170" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">去重后记录</text>
-        <text x="275" y="190" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.after_dupes}</text>
-
-        <!-- Screening -->
-        <rect x="175" y="260" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.screened}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="275" y="290" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">标题/摘要筛选</text>
-        <text x="275" y="310" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.screened}</text>
-
-        <line x1="275" y1="220" x2="275" y2="260" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-
-        <!-- TA Excluded -->
-        <rect x="550" y="260" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.excluded}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="650" y="280" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">标题/摘要排除</text>
-        <text x="650" y="300" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.excluded_ta}</text>
-
-        <line x1="375" y1="300" x2="550" y2="300" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5"/>
-
-        <!-- Fulltext -->
-        <rect x="175" y="380" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.screened}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="275" y="410" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">全文评估</text>
-        <text x="275" y="430" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.fulltext}</text>
-
-        <line x1="275" y1="340" x2="275" y2="380" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-
-        <!-- FT Excluded -->
-        <rect x="550" y="380" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.excluded}" fill-opacity="0.3" stroke="${colors.border}" stroke-width="2"/>
-        <text x="650" y="410" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">全文排除</text>
-        <text x="650" y="430" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.excluded_ft}</text>
-
-        <line x1="375" y1="420" x2="550" y2="420" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5"/>
-
-        <!-- Included -->
-        <rect x="175" y="500" width="${boxWidth}" height="${boxHeight}" rx="10" fill="${colors.included}" fill-opacity="0.4" stroke="${colors.border}" stroke-width="3"/>
-        <text x="275" y="530" text-anchor="middle" font-size="14" font-weight="bold" fill="${colors.text}">✓ 最终纳入</text>
-        <text x="275" y="550" text-anchor="middle" font-size="20" font-weight="bold" fill="${colors.text}">${counts.included}</text>
-
-        <line x1="275" y1="460" x2="275" y2="500" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-
-        <!-- Fulltext exclusion reasons (dynamic) -->
-        <text x="50" y="620" font-size="12" font-weight="bold" fill="${colors.text}">全文排除原因（Top ${Math.min(6, reasons.length || 1)}）:</text>
-        ${reasonLines.map((r, i) => `<text x="50" y="${645 + r.yOffset}" font-size="11" fill="${colors.text}">${escapeHTML(r.text)}</text>`).join('')}
-
-        <!-- Title -->
-        <text x="400" y="760" text-anchor="middle" font-size="16" font-weight="bold" fill="${colors.text}">PRISMA 流程图（简化版）</text>
-        <text x="400" y="785" text-anchor="middle" font-size="12" fill="${colors.text}" opacity="0.7">主题: ${escapeHTML(themeName)} | 生成时间: ${escapeHTML(new Date().toLocaleDateString('zh-CN'))}</text>
-      </svg>
-    `;
-  }
-
-  // PRISMA 2020-like layout
-  const width = 1120;
-  const height = 1500;
-  const boxW = 320;
-  const boxH = 72;
-
-  const xCenter = (width - boxW) / 2;
-  const xRight = width - boxW - 40;
-  const xLeft = 40;
-
-  const y0 = 60;
-  const gapY = 145;
-
-  const yId = y0;
-  const yRemoved = yId + gapY;
-  const yScreened = yRemoved + gapY;
-  const ySought = yScreened + gapY;
-  const yAssessed = ySought + gapY;
-  const yIncluded = yAssessed + gapY;
-
-  // 右侧排除框的Y坐标应与对应的主流程框相同，确保虚线水平
-  const yExcludedRecords = yScreened;
-  const yNotRetrieved = ySought;
-  const yReportsExcluded = yAssessed;
-
-  const totalIdentified = (counts.identified_db || 0) + (counts.identified_other || 0);
-
-  const reasonStartY = yReportsExcluded + boxH + 26;
-  const reasonSvgLines = reasonLines.slice(0, 6).map((r, i) => {
-    const y = reasonStartY + i * 18;
-    return `<text x="${xRight}" y="${y}" font-size="11" fill="${colors.text}">${escapeHTML(r.text)}</text>`;
-  }).join('');
-
-  return `
-    <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <marker id="arrowhead" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
-          <polygon points="0 0, 10 3, 0 6" fill="${colors.border}" />
-        </marker>
-      </defs>
-
-      <!-- Title -->
-      <text x="${width / 2}" y="20" text-anchor="middle" font-size="16" font-weight="bold" fill="${colors.text}">PRISMA 2020 文献筛选流程图</text>
-      <text x="${width / 2}" y="42" text-anchor="middle" font-size="12" fill="${colors.text}" opacity="0.7">主题: ${escapeHTML(themeName)} | 生成时间: ${escapeHTML(new Date().toLocaleDateString('zh-CN'))}</text>
-
-      <!-- Identification (center) -->
-      <rect x="${xCenter}" y="${yId}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.identified}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xCenter + boxW / 2}" y="${yId + 26}" text-anchor="middle" font-size="13" font-weight="bold" fill="${colors.text}">识别的记录</text>
-      <text x="${xCenter + boxW / 2}" y="${yId + 46}" text-anchor="middle" font-size="12" fill="${colors.text}">数据库: ${counts.identified_db || 0} | 其他来源: ${counts.identified_other || 0} | 合计: ${totalIdentified}</text>
-
-      <!-- Records removed before screening (right) -->
-      <rect x="${xRight}" y="${yRemoved}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.duplicates}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xRight + boxW / 2}" y="${yRemoved + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">筛选前移除的记录</text>
-      <text x="${xRight + boxW / 2}" y="${yRemoved + 48}" text-anchor="middle" font-size="12" fill="${colors.text}">去重移除: ${counts.duplicates || 0} | 其他: 0</text>
-
-      <!-- After dupes (center) -->
-      <rect x="${xCenter}" y="${yRemoved}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.screened}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xCenter + boxW / 2}" y="${yRemoved + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">去重后记录</text>
-      <text x="${xCenter + boxW / 2}" y="${yRemoved + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.after_dupes || 0}</text>
-
-      <!-- Records screened (center) -->
-      <rect x="${xCenter}" y="${yScreened}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.screened}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xCenter + boxW / 2}" y="${yScreened + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">记录筛选（标题/摘要）</text>
-      <text x="${xCenter + boxW / 2}" y="${yScreened + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.screened || 0}</text>
-
-      <!-- Records excluded (right) -->
-      <rect x="${xRight}" y="${yExcludedRecords}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.excluded}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xRight + boxW / 2}" y="${yExcludedRecords + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">记录排除</text>
-      <text x="${xRight + boxW / 2}" y="${yExcludedRecords + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.excluded_ta || 0}</text>
-
-      <!-- Reports sought (center) -->
-      <rect x="${xCenter}" y="${ySought}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.screened}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xCenter + boxW / 2}" y="${ySought + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">全文检索（报告获取）</text>
-      <text x="${xCenter + boxW / 2}" y="${ySought + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.fulltext || 0}</text>
-
-      <!-- Reports not retrieved (right) -->
-      <rect x="${xRight}" y="${yNotRetrieved}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.excluded}" fill-opacity="0.15" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xRight + boxW / 2}" y="${yNotRetrieved + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">未能获取全文</text>
-      <text x="${xRight + boxW / 2}" y="${yNotRetrieved + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">0</text>
-
-      <!-- Reports assessed (center) -->
-      <rect x="${xCenter}" y="${yAssessed}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.screened}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xCenter + boxW / 2}" y="${yAssessed + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">全文合格性评估</text>
-      <text x="${xCenter + boxW / 2}" y="${yAssessed + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.fulltext || 0}</text>
-
-      <!-- Reports excluded (right) -->
-      <rect x="${xRight}" y="${yReportsExcluded}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.excluded}" fill-opacity="0.25" stroke="${colors.border}" stroke-width="2"/>
-      <text x="${xRight + boxW / 2}" y="${yReportsExcluded + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">全文排除（含原因）</text>
-      <text x="${xRight + boxW / 2}" y="${yReportsExcluded + 50}" text-anchor="middle" font-size="18" font-weight="bold" fill="${colors.text}">${counts.excluded_ft || 0}</text>
-
-      <!-- Included (center) -->
-      <rect x="${xCenter}" y="${yIncluded}" width="${boxW}" height="${boxH}" rx="10" fill="${colors.included}" fill-opacity="0.35" stroke="${colors.border}" stroke-width="3"/>
-      <text x="${xCenter + boxW / 2}" y="${yIncluded + 28}" text-anchor="middle" font-size="12" font-weight="bold" fill="${colors.text}">最终纳入研究</text>
-      <text x="${xCenter + boxW / 2}" y="${yIncluded + 52}" text-anchor="middle" font-size="20" font-weight="bold" fill="${colors.text}">${counts.included || 0}</text>
-
-      <!-- Arrows -->
-      <line x1="${xCenter + boxW / 2}" y1="${yId + boxH}" x2="${xCenter + boxW / 2}" y2="${yRemoved}" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW / 2}" y1="${yRemoved + boxH}" x2="${xCenter + boxW / 2}" y2="${yScreened}" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW / 2}" y1="${yScreened + boxH}" x2="${xCenter + boxW / 2}" y2="${ySought}" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW / 2}" y1="${ySought + boxH}" x2="${xCenter + boxW / 2}" y2="${yAssessed}" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW / 2}" y1="${yAssessed + boxH}" x2="${xCenter + boxW / 2}" y2="${yIncluded}" stroke="${colors.border}" stroke-width="2" marker-end="url(#arrowhead)"/>
-
-      <line x1="${xCenter + boxW}" y1="${yRemoved + boxH / 2}" x2="${xRight}" y2="${yRemoved + boxH / 2}" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW}" y1="${yScreened + boxH / 2}" x2="${xRight}" y2="${yExcludedRecords + boxH / 2}" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW}" y1="${ySought + boxH / 2}" x2="${xRight}" y2="${yNotRetrieved + boxH / 2}" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#arrowhead)"/>
-      <line x1="${xCenter + boxW}" y1="${yAssessed + boxH / 2}" x2="${xRight}" y2="${yReportsExcluded + boxH / 2}" stroke="${colors.border}" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#arrowhead)"/>
-
-      <!-- Exclusion reason list -->
-      <text x="${xRight}" y="${reasonStartY - 10}" font-size="12" font-weight="bold" fill="${colors.text}">全文排除原因（Top ${Math.min(6, reasons.length || 1)}）:</text>
-      ${reasonSvgLines}
-    </svg>
-  `;
+  const colors=(colorThemes[theme] || colorThemes.subtle).colors;
+  const en=typeof document!=='undefined' && document.documentElement?.lang==='en';
+  const t=(zh,english)=>en?english:zh;
+  const n=key=>Number.isSafeInteger(counts[key]) && counts[key]>=0 ? counts[key] : '—';
+  const status=counts.draft!==false ? t('草稿','Draft') : t('计数已核对','Flow reconciled');
+  const studyCount=counts.studiesIncluded==null ? t('未确认','unconfirmed') : n('studiesIncluded');
+  const title=mode==='simple' ? t('筛选流程','Screening flow') : t('PRISMA 2020 筛选流程','PRISMA 2020 screening flow');
+  const stages=[
+    [t('识别记录','Records identified'),n('identified_total'),'identified',
+      t(`数据库 ${n('identified_db')} · 注册平台 ${n('identified_register')}`,`Database ${n('identified_db')} · Register ${n('identified_register')}`),
+      t(`其他 ${n('identified_other')} · 途径未登记 ${n('identified_unknown')}`,`Other ${n('identified_other')} · Unspecified ${n('identified_unknown')}`)],
+    [t('去重后记录','Records after deduplication'),n('after_dupes'),'screened',
+      t(`移除重复记录 ${n('duplicates')}`,`Duplicate records removed ${n('duplicates')}`),
+      t(`疑似待核 ${n('candidates_pending')} 对，不扣数`,`Suspect pairs retained ${n('candidates_pending')}`)],
+    [t('题摘已人工筛选','Title/abstract screened'),n('screened'),'screened',
+      t(`元数据待核 ${n('metadata_pending')} · 题摘待审 ${n('pending_ta')}`,`Metadata pending ${n('metadata_pending')} · To screen ${n('pending_ta')}`),
+      t(`自动化移除 ${n('automation_excluded')}`,`Removed by automation ${n('automation_excluded')}`)],
+    [t('请求获取全文','Reports sought'),n('sought'),'screened',
+      t(`题摘人工排除 ${n('excluded_ta')}`,`Records excluded ${n('excluded_ta')}`),''],
+    [t('已评估全文','Reports assessed'),n('fulltext'),'screened',
+      t(`未获取全文 ${n('not_retrieved')}`,`Reports not retrieved ${n('not_retrieved')}`),
+      t(`待获取或复核 ${n('pending_ft')}`,`Awaiting retrieval/review ${n('pending_ft')}`)],
+    [t('纳入报告','Reports included'),n('included'),'included',
+      t(`全文排除 ${n('excluded_ft')}`,`Reports excluded ${n('excluded_ft')}`),''],
+    [t('纳入研究','Studies included'),studyCount,'included',
+      t(`报告尚未映射 ${n('unmapped')}`,`Unmapped reports ${n('unmapped')}`),
+      t('按明确研究编号计数','Explicit study IDs only')],
+  ];
+  const gap=mode==='simple'?78:98, h=stages.length*gap+104;
+  const boxes=stages.map(([label,value,color,side,detail],i)=>{
+    const y=i*gap+58;
+    return `<g transform="translate(0,${y})">
+    ${i===0 ? '' : `<path d="M190 ${62-gap} V-3 m-4 -6 l4 6 4 -6" fill="none" stroke="${colors.border}" stroke-width="1.5"/>`}
+    <rect x="18" width="344" height="62" rx="7" fill="${colors[color]}" fill-opacity=".15" stroke="${colors.border}"/>
+    <text x="190" y="22" font-size="15">${label}</text><text x="190" y="48" font-size="21" font-weight="bold">${value}</text>
+    <line x1="362" x2="391" y1="31" y2="31" stroke="${colors.border}" stroke-dasharray="3,4"/>
+    <rect x="391" width="350" height="62" rx="7" fill="${colors[i===1?'duplicates':i===0?'identified':i===6?'included':'excluded']}" fill-opacity=".09" stroke="${colors.border}"/>
+    <text x="566" y="${detail?25:36}" font-size="14">${side}</text><text x="566" y="46" font-size="13">${detail}</text></g>`;
+  }).join('\n');
+  const reasons=mode==='simple' ? [] : getFulltextExclusionReasonStats(6);
+  const extra=reasons.length*22;
+  const reasonText=reasons.map(({reason,count},i)=>`<text x="380" y="${h-20+i*22}" font-size="13">${escapeHTML(truncate(reason,39))}: ${Number(count)}</text>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="${h+extra}" viewBox="0 0 760 ${h+extra}" style="max-width:100%;height:auto" role="img">
+    <title>${title} · ${status}</title><rect width="100%" height="100%" fill="white"/>
+    <g fill="${colors.text}" text-anchor="middle" font-family="Arial, sans-serif">
+    <text x="380" y="31" font-size="18" font-weight="bold">${title} · ${status}</text>${boxes}
+    <text x="380" y="${h-45}" font-size="13">${t('分母：成功读入的记录。未解析文件不计入。','Denominator: parsed intake records, not unreadable files.')}</text>${reasonText}</g></svg>`;
 }
 
 // Download functions
@@ -8667,32 +8502,21 @@ function getCandidateDuplicateExportData() {
 }
 
 function buildQualityAppraisalExportContent() {
-  if (!QUALITY_ENGINE || typeof QUALITY_ENGINE.serializeQualityAppraisalCsv !== 'function') {
-    return 'assessment_id,record_id,title,study_type,tool_family,template_id,domain,judgement,supporting_quote,reviewer_note,overall_judgement,status,updated_at\n';
-  }
-
-  qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
-  return QUALITY_ENGINE.serializeQualityAppraisalCsv(qualityAssessments);
+  if (!QUALITY_ENGINE?.serializeQualityAppraisalCsv) throw new Error('Quality engine unavailable');
+  const rows = getActiveQualityAssessments(screeningResults?.included, true, true);
+  return QUALITY_ENGINE.serializeQualityAppraisalCsv(rows);
 }
 
 function buildEvidenceTableExportContent() {
-  if (!QUALITY_ENGINE || typeof QUALITY_ENGINE.serializeEvidenceTableCsv !== 'function') {
-    return 'record_id,title,authors,year,study_design,population,intervention,comparison,outcome,effect_measure,effect_estimate,quality_judgement,certainty_of_evidence,notes\n';
-  }
-
-  const includedRecords = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
-  qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
-  return QUALITY_ENGINE.serializeEvidenceTableCsv(includedRecords, qualityAssessments);
+  if (!QUALITY_ENGINE?.serializeEvidenceTableCsv) throw new Error('Quality engine unavailable');
+  const records = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
+  return QUALITY_ENGINE.serializeEvidenceTableCsv(records, getActiveQualityAssessments(records));
 }
 
 function buildGradeSummaryExportContent() {
-  if (!QUALITY_ENGINE || typeof QUALITY_ENGINE.serializeGradeSummaryCsv !== 'function') {
-    return 'outcome,population,intervention,comparison,study_count,record_ids,study_designs,effect_summary,quality_judgement_summary,baseline_certainty,manual_grade_certainty,grade_status,downgrade_reasons,notes\n';
-  }
-
-  const includedRecords = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
-  qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
-  return QUALITY_ENGINE.serializeGradeSummaryCsv(includedRecords, qualityAssessments);
+  if (!QUALITY_ENGINE?.serializeGradeSummaryCsv) throw new Error('Quality engine unavailable');
+  const records = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
+  return QUALITY_ENGINE.serializeGradeSummaryCsv(records, getActiveQualityAssessments(records));
 }
 
 function countDelimitedDataRows(content) {
@@ -8744,23 +8568,24 @@ function countDelimitedDataRows(content) {
   return Math.max(rowCount - 1, 0);
 }
 
-function buildDefenseReadyAuditPackExportContent() {
+function buildDefenseReadyAuditPackExportContent(context = {}) {
   if (!AUDIT_ENGINE || typeof AUDIT_ENGINE.buildDefenseReadyAuditPackMarkdown !== 'function') {
     return '';
   }
 
-  const manifest = ensureProjectManifest();
+  const manifest = context.manifest || ensureProjectManifest();
   const dualReviewSummary = refreshDualReviewConflictState();
   const includedRecords = Array.isArray(screeningResults?.included) ? screeningResults.included : [];
   const reliabilitySummary = summarizeImportReliabilityWarnings(uploadedData);
 
-  qualityAssessments = normalizeQualityAssessmentsState(qualityAssessments);
+  const activeQuality = typeof getActiveQualityAssessments === 'function'
+    ? getActiveQualityAssessments(includedRecords) : normalizeQualityAssessmentsState(qualityAssessments);
   const qualitySummaryBase = QUALITY_ENGINE && typeof QUALITY_ENGINE.summarizeQualityAssessments === 'function'
-    ? QUALITY_ENGINE.summarizeQualityAssessments(qualityAssessments, includedRecords)
+    ? QUALITY_ENGINE.summarizeQualityAssessments(activeQuality, includedRecords)
     : {
       totalIncluded: includedRecords.length,
-      totalAssessments: qualityAssessments.length,
-      missingAssessments: Math.max(includedRecords.length - qualityAssessments.length, 0),
+      totalAssessments: activeQuality.length,
+      missingAssessments: Math.max(includedRecords.length - activeQuality.length, 0),
       completedAssessments: 0,
       byStatus: {},
     };
@@ -8772,6 +8597,7 @@ function buildDefenseReadyAuditPackExportContent() {
   };
 
   return AUDIT_ENGINE.buildDefenseReadyAuditPackMarkdown(manifest, auditEvents, screeningDecisions, {
+    ...exportLedgerOptions(),
     dualReviewSummary,
     sourceReliabilitySummary: reliabilitySummary,
     qualitySummary,
@@ -8788,9 +8614,13 @@ function isDualReviewExportType(type) {
   return DUAL_REVIEW_EXPORT_TYPES.includes(type);
 }
 
-function buildDualReviewExportInput() {
+function buildDualReviewExportInput(context = {}) {
   const state = refreshDualReviewConflictState();
   return {
+    options: getScreeningDecisionOptions(),
+    reviewMode: isDualReviewMode ? 'dual' : 'single',
+    reviewStatus: canExportFinalResults({ silent: true }) ? 'finalized' : 'draft',
+    screeningStates: getCurrentFulltextReviewStates(),
     screeningDecisions,
     records: getFulltextReviewRecordsForConflictState(),
     qualityAssessments: getQualityReviewConflictInputs(),
@@ -8799,15 +8629,16 @@ function buildDualReviewExportInput() {
     qualityConflicts: state.qualityConflicts || [],
     screeningAgreementMetrics: state.agreementMetrics || null,
     exportGate: state.exportGate || null,
+    generatedAt: context.generatedAt || '',
   };
 }
 
-function buildDualReviewExportContent(type) {
+function buildDualReviewExportContent(type, context = {}) {
   if (!DUAL_REVIEW_ENGINE) {
     return '';
   }
 
-  const input = buildDualReviewExportInput();
+  const input = buildDualReviewExportInput(context);
   switch (type) {
     case 'dual_review_conflicts':
       return DUAL_REVIEW_ENGINE.serializeDualReviewConflictsCsv(input);
@@ -8818,13 +8649,20 @@ function buildDualReviewExportContent(type) {
   }
 }
 
-function buildAuditExportContent(type) {
+function exportLedgerOptions() {
+  return typeof getPrismaLedgerOptions === 'function' ? getPrismaLedgerOptions()
+    : { projectId: currentProjectId, reviewMode: isDualReviewMode ? 'dual' : 'single' };
+}
+
+function buildAuditExportContent(type, context = {}) {
   if (!AUDIT_ENGINE) {
     return '';
   }
 
-  const manifest = ensureProjectManifest();
-  refreshDualReviewConflictState();
+  const manifest = context.manifest || ensureProjectManifest();
+  if (!context.manifest) refreshDualReviewConflictState();
+  const ledgerOptions = exportLedgerOptions();
+  const counts = () => context.counts || AUDIT_ENGINE.buildPrismaCountsJson(screeningDecisions, auditEvents, ledgerOptions);
 
   switch (type) {
     case 'audit_manifest':
@@ -8832,18 +8670,21 @@ function buildAuditExportContent(type) {
     case 'audit_events':
       return AUDIT_ENGINE.serializeEventsJsonl(auditEvents);
     case 'audit_screening_decisions':
-      return AUDIT_ENGINE.serializeScreeningDecisionsCsv(screeningDecisions);
+      return AUDIT_ENGINE.serializeScreeningDecisionsCsv(screeningDecisions, ledgerOptions);
     case 'audit_exclusion_reasons':
-      return AUDIT_ENGINE.serializeExclusionReasonsCsv(screeningDecisions, AUDIT_ENGINE.EXCLUSION_REASONS);
+      // A legacy project has no keyed inventory, not a verified empty inventory.
+      return AUDIT_ENGINE.serializeExclusionReasonsCsv(screeningDecisions, AUDIT_ENGINE.EXCLUSION_REASONS,
+        Array.isArray(ledgerOptions.intakeRecords) ? counts().ledger : undefined, ledgerOptions);
     case 'audit_prisma_counts':
-      return JSON.stringify(AUDIT_ENGINE.buildPrismaCountsJson(screeningDecisions, auditEvents), null, 2);
+      return JSON.stringify(counts(), null, 2);
     case 'audit_summary':
       return AUDIT_ENGINE.buildAuditSummaryMarkdown(manifest, auditEvents, screeningDecisions, {
+        ...ledgerOptions,
         aiSuggestionEvents,
         language: typeof getAiSuggestionPanelLang === 'function' ? getAiSuggestionPanelLang() : 'en',
       });
     case 'defense_audit_pack':
-      return buildDefenseReadyAuditPackExportContent();
+      return buildDefenseReadyAuditPackExportContent(context);
     case 'ai_usage_registry':
       return JSON.stringify(AUDIT_ENGINE.buildAiUsageRegistryExport(manifest), null, 2);
     case 'ai_suggestions':
@@ -8858,241 +8699,62 @@ function buildAuditExportContent(type) {
 }
 
 function getExportDownloadSpec(type) {
-  switch (type) {
-    case 'included':
-      return { filename: 'included_studies.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'excluded':
-      return { filename: 'excluded_studies.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'included_ris':
-      return { filename: 'included_studies.ris', mimeType: 'application/x-research-info-systems;charset=utf-8' };
-    case 'excluded_ris':
-      return { filename: 'excluded_studies.ris', mimeType: 'application/x-research-info-systems;charset=utf-8' };
-    case 'included_bibtex':
-      return { filename: 'included_studies.bib', mimeType: 'application/x-bibtex;charset=utf-8' };
-    case 'excluded_bibtex':
-      return { filename: 'excluded_studies.bib', mimeType: 'application/x-bibtex;charset=utf-8' };
-    case 'candidate-duplicates':
-      return { filename: 'candidate_duplicates.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'svg-colorful':
-      return { filename: 'prisma_flow_colorful.svg', mimeType: 'image/svg+xml' };
-    case 'svg-blackwhite':
-      return { filename: 'prisma_flow_blackwhite.svg', mimeType: 'image/svg+xml' };
-    case 'svg-subtle':
-      return { filename: 'prisma_flow_subtle.svg', mimeType: 'image/svg+xml' };
-    case 'report':
-      return { filename: 'screening_report.md', mimeType: 'text/markdown' };
-    case 'quality_appraisal':
-      return { filename: 'quality_appraisal.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'evidence_table':
-      return { filename: 'evidence_table.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'grade_summary':
-      return { filename: 'grade_summary.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'dual_review_conflicts':
-      return { filename: 'dual_review_conflicts.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'dual_review_agreement':
-      return { filename: 'dual_review_agreement.json', mimeType: 'application/json;charset=utf-8' };
-    case 'audit_manifest':
-      return { filename: 'project_manifest.json', mimeType: 'application/json;charset=utf-8' };
-    case 'audit_events':
-      return { filename: 'events.jsonl', mimeType: 'application/x-ndjson;charset=utf-8' };
-    case 'audit_screening_decisions':
-      return { filename: 'screening_decisions.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'audit_exclusion_reasons':
-      return { filename: 'exclusion_reasons.csv', mimeType: 'text/csv;charset=utf-8' };
-    case 'audit_prisma_counts':
-      return { filename: 'prisma_counts.json', mimeType: 'application/json;charset=utf-8' };
-    case 'audit_summary':
-      return { filename: 'audit_summary.md', mimeType: 'text/markdown;charset=utf-8' };
-    case 'defense_audit_pack':
-      return { filename: 'DEFENSE_AUDIT_PACK.md', mimeType: 'text/markdown;charset=utf-8' };
-    case 'ai_usage_registry':
-      return { filename: 'ai_usage_registry.json', mimeType: 'application/json;charset=utf-8' };
-    case 'ai_suggestions':
-      return { filename: 'ai_suggestions.jsonl', mimeType: 'application/x-ndjson;charset=utf-8' };
-    case 'prisma_traice_report':
-      return { filename: 'PRISMA_TRAICE_REPORT.md', mimeType: 'text/markdown;charset=utf-8' };
-    case 'export_snapshot_manifest':
-      return { filename: 'export_snapshot_manifest.json', mimeType: 'application/json;charset=utf-8' };
-    default:
-      return { filename: '', mimeType: '' };
-  }
-}
-
-function buildExportContentForSnapshot(type) {
-  if (isAuditExportType(type)) return buildAuditExportContent(type);
-  if (isDualReviewExportType(type)) return buildDualReviewExportContent(type);
-  switch (type) {
-    case 'quality_appraisal':
-      return buildQualityAppraisalExportContent();
-    case 'evidence_table':
-      return buildEvidenceTableExportContent();
-    case 'grade_summary':
-      return buildGradeSummaryExportContent();
-    default:
-      return '';
-  }
-}
-
-function buildExportSnapshotManifestContent() {
-  if (!AUDIT_ENGINE || typeof AUDIT_ENGINE.buildExportSnapshotManifestJson !== 'function') {
-    return '';
-  }
-  const manifest = ensureProjectManifest();
-  refreshDualReviewConflictState();
-  const artifacts = EXPORT_SNAPSHOT_ARTIFACT_TYPES.map((type) => {
-    const spec = getExportDownloadSpec(type);
-    return {
-      role: type,
-      filename: spec.filename,
-      mediaType: spec.mimeType,
-      content: buildExportContentForSnapshot(type),
-    };
-  });
-  return JSON.stringify(AUDIT_ENGINE.buildExportSnapshotManifestJson(manifest, artifacts), null, 2);
-}
-
-function getResultTableExportType(kind, format) {
-  const normalizedKind = kind === 'excluded' ? 'excluded' : 'included';
-  const normalizedFormat = ['ris', 'bibtex'].includes(format) ? format : 'csv';
-  if (normalizedFormat === 'ris') return `${normalizedKind}_ris`;
-  if (normalizedFormat === 'bibtex') return `${normalizedKind}_bibtex`;
-  return normalizedKind;
-}
-
-function downloadResultTableExport(kind) {
-  const normalizedKind = kind === 'excluded' ? 'excluded' : 'included';
-  const formatSelect = document.getElementById(`${normalizedKind}-export-format`);
-  const exportType = getResultTableExportType(normalizedKind, formatSelect ? formatSelect.value : 'csv');
-  downloadFile(exportType);
-}
-
-function downloadFile(type) {
-  const isAuditExport = isAuditExportType(type);
-  const isDualReviewExport = isDualReviewExportType(type);
-  const finalExportTypes = new Set(V25_FINAL_CONFLICT_GATED_EXPORT_TYPES);
-
-  if (!screeningResults && !isAuditExport && !isDualReviewExport) {
-    showToast('没有可下载的结果', 'error');
-    return;
-  }
-
-  if (!maybeWarnUnresolvedConflictsBeforeExport(type)) {
-    return;
-  }
-
-  if (isAuditExport && !AUDIT_ENGINE) {
-    showToast('审计导出模块尚未加载', 'error');
-    return;
-  }
-
-  if (isDualReviewExport && !DUAL_REVIEW_ENGINE) {
-    showToast('Dual-review export module is not loaded', 'error');
-    return;
-  }
-
-  if (finalExportTypes.has(type)) {
-    createProjectHistorySnapshot('before_export', `Before export ${type}`);
-  }
-
-  let content = '';
   let filename = '';
   let mimeType = '';
-
   switch (type) {
     case 'included':
-      content = generateExcelUTF8BOM(screeningResults.included, 'included');
       filename = 'included_studies.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
     case 'excluded':
-      // v3.0: Export all excluded records (both TA and FT stages)
-      // Debug: log the data before filtering
-      console.log('📥 下载排除文献调试：');
-      console.log('- screeningResults.excluded 长度:', screeningResults.excluded.length);
-      console.log('- 前3条数据:', screeningResults.excluded.slice(0, 3));
-      
-      const excludedData = screeningResults.excluded;
-      if (excludedData.length === 0) {
-        showToast('💡 当前没有被排除的文献。可在"第2步-配置筛选规则"中添加排除关键词，或在"第4步-人工审查"中手动排除文献。', 'info');
-        return;
-      }
-      
-      content = generateExcelUTF8BOM(excludedData, 'excluded');
       filename = 'excluded_studies.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
     case 'included_ris':
-      content = serializeRecordsToRis(screeningResults.included);
       filename = 'included_studies.ris';
       mimeType = 'application/x-research-info-systems;charset=utf-8';
       break;
     case 'excluded_ris':
-      const excludedRisData = screeningResults.excluded;
-      if (excludedRisData.length === 0) {
-        showToast('💡 当前没有被排除的文献。可在"第2步-配置筛选规则"中添加排除关键词，或在"第4步-人工审查"中手动排除文献。', 'info');
-        return;
-      }
-      content = serializeRecordsToRis(excludedRisData, { includeExclusionNotes: true });
       filename = 'excluded_studies.ris';
       mimeType = 'application/x-research-info-systems;charset=utf-8';
       break;
     case 'included_bibtex':
-      content = serializeRecordsToBibtex(screeningResults.included);
       filename = 'included_studies.bib';
       mimeType = 'application/x-bibtex;charset=utf-8';
       break;
     case 'excluded_bibtex':
-      const excludedBibtexData = screeningResults.excluded;
-      if (excludedBibtexData.length === 0) {
-        showToast('💡 当前没有被排除的文献。可在"第2步-配置筛选规则"中添加排除关键词，或在"第4步-人工审查"中手动排除文献。', 'info');
-        return;
-      }
-      content = serializeRecordsToBibtex(excludedBibtexData, { includeExclusionNotes: true });
       filename = 'excluded_studies.bib';
       mimeType = 'application/x-bibtex;charset=utf-8';
       break;
     case 'candidate-duplicates':
-      const candidateData = getCandidateDuplicateExportData();
-      if (candidateData.length === 0) {
-        showToast('当前没有待复核的疑似重复。', 'info');
-        return;
-      }
-      content = generateExcelUTF8BOM(candidateData, 'candidate_duplicates');
       filename = 'candidate_duplicates.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
     case 'svg-colorful':
-      content = generatePRISMASVG(screeningResults.counts, 'colorful', getSelectedPrismaMode());
       filename = 'prisma_flow_colorful.svg';
       mimeType = 'image/svg+xml';
       break;
     case 'svg-blackwhite':
-      content = generatePRISMASVG(screeningResults.counts, 'blackwhite', getSelectedPrismaMode());
       filename = 'prisma_flow_blackwhite.svg';
       mimeType = 'image/svg+xml';
       break;
     case 'svg-subtle':
-      content = generatePRISMASVG(screeningResults.counts, 'subtle', getSelectedPrismaMode());
       filename = 'prisma_flow_subtle.svg';
       mimeType = 'image/svg+xml';
       break;
     case 'report':
-      content = generateReport(screeningResults);
       filename = 'screening_report.md';
       mimeType = 'text/markdown';
       break;
     case 'quality_appraisal':
-      content = buildQualityAppraisalExportContent();
       filename = 'quality_appraisal.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
     case 'evidence_table':
-      content = buildEvidenceTableExportContent();
       filename = 'evidence_table.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
     case 'grade_summary':
-      content = buildGradeSummaryExportContent();
       filename = 'grade_summary.csv';
       mimeType = 'text/csv;charset=utf-8';
       break;
@@ -9148,8 +8810,140 @@ function downloadFile(type) {
       filename = 'export_snapshot_manifest.json';
       mimeType = 'application/json;charset=utf-8';
       break;
+    case 'project_backup':
+      filename = 'PRISMA-Project.json';
+      mimeType = 'application/json;charset=utf-8';
+      break;
+    case 'export_status':
+      filename = 'export_status.json';
+      mimeType = 'application/json;charset=utf-8';
+      break;
   }
+  return { filename, mimeType };
+}
 
+function exportDisplayCounts(context) {
+  // A reconciled flow is not a publication or quality approval. Preserve any
+  // more restrictive status from the frozen review gate in the visible output.
+  return context.status?.status === 'draft' ? { ...screeningResults.counts, draft: true } : screeningResults.counts;
+}
+
+function buildExportContentForSnapshot(type, context = {}) {
+  if (isAuditExportType(type)) return buildAuditExportContent(type, context);
+  if (isDualReviewExportType(type)) return buildDualReviewExportContent(type, context);
+  switch (type) {
+    case 'export_status':
+      return JSON.stringify(context.status, null, 2);
+    case 'project_backup':
+      return JSON.stringify(buildProjectBackupForExport(context.generatedAt, context.manifest));
+    case 'included':
+    case 'excluded':
+      return generateExcelUTF8BOM(screeningResults[type], type);
+    case 'included_ris':
+      return serializeRecordsToRis(screeningResults.included);
+    case 'excluded_ris':
+      return serializeRecordsToRis(screeningResults.excluded, { includeExclusionNotes: true });
+    case 'included_bibtex':
+      return serializeRecordsToBibtex(screeningResults.included);
+    case 'excluded_bibtex':
+      return serializeRecordsToBibtex(screeningResults.excluded, { includeExclusionNotes: true });
+    case 'candidate-duplicates':
+      return generateExcelUTF8BOM(getCandidateDuplicateExportData(), 'candidate_duplicates');
+    case 'svg-colorful':
+    case 'svg-blackwhite':
+    case 'svg-subtle':
+      return generatePRISMASVG(exportDisplayCounts(context), type.slice(4), getSelectedPrismaMode());
+    case 'report':
+      return generateReport({ ...screeningResults, counts: exportDisplayCounts(context) }, context.generatedAt);
+    case 'quality_appraisal':
+      return buildQualityAppraisalExportContent();
+    case 'evidence_table':
+      return buildEvidenceTableExportContent();
+    case 'grade_summary':
+      return buildGradeSummaryExportContent();
+    default:
+      throw new Error('Unknown export type: ' + type);
+  }
+}
+
+function prepareExportContext({ saveRecoveryPoint = false } = {}) {
+  if (!AUDIT_ENGINE || !DUAL_REVIEW_ENGINE) throw new Error('Audit or review module unavailable');
+  const refreshed = typeof refreshPrismaLedger === 'function' && screeningResults ? refreshPrismaLedger() : null;
+  const gate = getUnresolvedConflictGateStatus();
+  const reviewed = Boolean(screeningResults && typeof canExportFinalResults === 'function'
+    && canExportFinalResults({ silent: true }));
+  const snapshot = refreshed || AUDIT_ENGINE.buildPrismaCountsJson(screeningDecisions, auditEvents, exportLedgerOptions());
+  if (saveRecoveryPoint) createProjectHistorySnapshot('before_export', 'Before exporting project snapshot');
+  const generatedAt = new Date().toISOString();
+  const counts = { ...snapshot, generatedAt };
+  const reasons = [];
+  if (!reviewed) reasons.push('review_not_finalized');
+  if (counts.reconciled !== true) reasons.push('counts_not_reconciled');
+  if (counts.counts?.studiesIncluded == null) reasons.push('study_mapping_unconfirmed');
+  for (const field of ['pendingTitleAbstract','pendingFullTextReview','metadataPending','candidatesPending','identifiedUnspecified']) {
+    if (counts.counts?.[field] > 0) reasons.push(field);
+  }
+  const manifest = { ...ensureProjectManifest(), exportGeneratedAt: generatedAt };
+  const status = {
+    project_id: manifest.projectId,
+    generated_at: generatedAt,
+    status: reasons.length ? 'draft' : 'review_complete',
+    draft_reasons: reasons,
+    review_mode: isDualReviewMode ? 'dual' : 'single',
+    unresolved_conflicts: gate.unresolvedConflictCount ?? 0,
+    pending_reviews: gate.pendingReviewCount ?? 0,
+    restore_from: 'PRISMA-Project.json',
+    scope: 'Review and flow counts only. Not a quality appraisal, publication approval or compliance certificate.',
+    exchange_note: 'CSV, RIS and BibTeX are partial exchange files, not backups. Spreadsheet-sensitive strings are prefixed with an apostrophe in CSV.',
+    privacy_note: 'This archive includes private project data, audit records and history. Do not publish or distribute the backup.',
+  };
+  return { generatedAt, manifest, counts, reviewed, status };
+}
+
+function buildExportArtifact(type, context) {
+  const spec = getExportDownloadSpec(type);
+  if (!spec.filename) throw new Error('Unknown export type: ' + type);
+  if (['quality_appraisal','evidence_table','grade_summary'].includes(type) && !QUALITY_ENGINE) {
+    throw new Error('Quality module unavailable');
+  }
+  let content = buildExportContentForSnapshot(type, context);
+  if (spec.mimeType.startsWith('text/csv') && !content.startsWith('\uFEFF')) content = '\uFEFF' + content;
+  if (context.status.status === 'draft' && spec.mimeType.startsWith('text/markdown')) {
+    content = '> 草稿 / DRAFT: ' + context.status.draft_reasons.join(', ') + '\n\n' + content;
+  }
+  return { role: type, filename: spec.filename, mediaType: spec.mimeType, content };
+}
+
+// Materialize each file once, synchronously, before any click or further edits.
+// Both SHA-256 and ZIP use exactly these UTF-8 strings, including CSV BOMs.
+function freezeExportSnapshot(context = prepareExportContext()) {
+  const artifacts = EXPORT_SNAPSHOT_ARTIFACT_TYPES
+    .filter(type => context.reviewed || (!V25_FINAL_CONFLICT_GATED_EXPORT_TYPES.includes(type) && type !== 'defense_audit_pack'))
+    .map(type => buildExportArtifact(type, context));
+  const manifest = AUDIT_ENGINE.buildExportSnapshotManifestJson(context.manifest, artifacts, { generatedAt: context.generatedAt });
+  return { artifacts, manifest, status: context.status };
+}
+
+function buildExportSnapshotManifestContent(context) {
+  return JSON.stringify(freezeExportSnapshot(context).manifest, null, 2);
+}
+
+function getResultTableExportType(kind, format) {
+  const normalizedKind = kind === 'excluded' ? 'excluded' : 'included';
+  const normalizedFormat = ['ris', 'bibtex'].includes(format) ? format : 'csv';
+  if (normalizedFormat === 'ris') return `${normalizedKind}_ris`;
+  if (normalizedFormat === 'bibtex') return `${normalizedKind}_bibtex`;
+  return normalizedKind;
+}
+
+function downloadResultTableExport(kind) {
+  const normalizedKind = kind === 'excluded' ? 'excluded' : 'included';
+  const formatSelect = document.getElementById(`${normalizedKind}-export-format`);
+  const exportType = getResultTableExportType(normalizedKind, formatSelect ? formatSelect.value : 'csv');
+  downloadFile(exportType);
+}
+
+function logExportGenerated(type, filename) {
   if (filename && typeof appendAuditEventsSafe === 'function') {
     const eventType = type === 'quality_appraisal'
       ? 'quality_export_generated'
@@ -9170,7 +8964,7 @@ function downloadFile(type) {
       source: 'system',
       metadata: {
         prismaMode: getSelectedPrismaMode(),
-        countSource: screeningDecisions.length > 0 ? 'screening_decisions' : 'legacy_screening_results',
+        countSource: 'prisma_ledger',
         includedCount: screeningResults?.counts?.included ?? 0,
         excludedCount: screeningResults?.excluded?.length ?? 0,
         qualityAssessmentCount: qualityAssessments.length,
@@ -9179,125 +8973,128 @@ function downloadFile(type) {
       },
     }, { persist: true });
   }
+}
 
-  if (isAuditExport) {
-    content = buildAuditExportContent(type);
-  }
+function requestExportDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
-  if (isDualReviewExport) {
-    content = buildDualReviewExportContent(type);
-  }
-
-  if (type === 'export_snapshot_manifest') {
-    content = buildExportSnapshotManifestContent();
-  }
-
-  if (!filename) {
-    showToast('未知的导出类型', 'error');
+function downloadFile(type) {
+  if (!screeningResults && !isAuditExportType(type) && !isDualReviewExportType(type)) {
+    showToast('没有可下载的结果 / No results yet', 'error');
     return;
   }
+  if (!maybeWarnUnresolvedConflictsBeforeExport(type)) return;
+  try {
+    const context = prepareExportContext();
+    const formal = V25_FINAL_CONFLICT_GATED_EXPORT_TYPES.includes(type);
+    if (formal && !context.reviewed) {
+      showToast('请先完成人工复核，或导出进度备份。 / Complete review or export progress.', 'warning');
+      return;
+    }
+    const spec = getExportDownloadSpec(type);
+    const content = type === 'export_snapshot_manifest'
+      ? buildExportSnapshotManifestContent(context) : buildExportArtifact(type, context).content;
+    const draft = context.status.status === 'draft' && (formal || type === 'defense_audit_pack');
+    const filename = (draft ? 'DRAFT-' : '') + spec.filename;
+    requestExportDownload(new Blob([content], { type: spec.mimeType }), filename);
+    logExportGenerated(type, filename);
+    showToast(`已发起下载 / Download requested: ${filename}`, draft ? 'warning' : 'success');
+  } catch (error) {
+    showToast('导出失败 / Export failed: ' + error.message, 'error');
+  }
+}
 
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-  
-  showToast(`已下载 ${filename}`, 'success');
+// ZIP32, stored entries only. No external scripts, compression or import path.
+// Fixed flat, internal filenames only. Fail closed instead of truncating sizes.
+function buildStoredExportZip(items) {
+  const utf8 = new TextEncoder();
+  const local = [], central = [];
+  const names = new Set();
+  let offset = 0, directorySize = 0;
+  const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+    for (let k = 0; k < 8; k++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0);
+    return n;
+  });
+  for (const item of items) {
+    if (!/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(item.filename) || names.has(item.filename)) {
+      throw new Error('Invalid or duplicate export filename');
+    }
+    names.add(item.filename);
+    const name = utf8.encode(item.filename);
+    const bytes = utf8.encode(item.content);
+    if (name.length > 65535 || bytes.length >= 0xffffffff) throw new Error('ZIP32 entry too large');
+    let crc = 0xffffffff;
+    for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+    crc = (crc ^ 0xffffffff) >>> 0;
+    const fileHeader = new DataView(new ArrayBuffer(30));
+    fileHeader.setUint32(0, 0x04034b50, true);
+    fileHeader.setUint16(4, 20, true);
+    fileHeader.setUint16(6, 0x0800, true);
+    fileHeader.setUint16(12, 33, true); // DOS minimum valid date, 1980-01-01
+    fileHeader.setUint32(14, crc, true);
+    fileHeader.setUint32(18, bytes.length, true);
+    fileHeader.setUint32(22, bytes.length, true);
+    fileHeader.setUint16(26, name.length, true);
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, 0x02014b50, true);
+    entry.setUint16(4, 20, true);
+    new Uint8Array(entry.buffer, 6, 26).set(new Uint8Array(fileHeader.buffer, 4));
+    entry.setUint32(42, offset, true);
+    local.push(fileHeader, name, bytes);
+    central.push(entry, name);
+    offset += 30 + name.length + bytes.length;
+    directorySize += 46 + name.length;
+    if (offset + directorySize + 22 >= 0xffffffff || names.size >= 65535) throw new Error('ZIP32 archive too large');
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, names.size, true);
+  end.setUint16(10, names.size, true);
+  end.setUint32(12, directorySize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...local, ...central, end], { type: 'application/zip' });
 }
 
 function downloadAllFiles() {
   if (!screeningResults) {
-    showToast('没有可下载的结果', 'error');
+    showToast('没有可下载的结果 / No results yet', 'error');
     return;
   }
-
-  createProjectHistorySnapshot('before_export', 'Before exporting all deliverables');
-  
-  showToast('正在下载所有文件...', 'success');
-  
-  const files = [
-    'included',
-    'excluded',
-    'included_ris',
-    'excluded_ris',
-    'included_bibtex',
-    'excluded_bibtex',
-    'svg-colorful',
-    'svg-blackwhite',
-    'svg-subtle',
-    'report',
-    'quality_appraisal',
-    'evidence_table',
-    'grade_summary',
-    'dual_review_conflicts',
-    'dual_review_agreement',
-    'audit_manifest',
-    'audit_screening_decisions',
-    'audit_exclusion_reasons',
-    'audit_prisma_counts',
-    'audit_summary',
-    'defense_audit_pack',
-    'audit_events',
-    'export_snapshot_manifest',
-    'ai_usage_registry',
-    'ai_suggestions',
-    'prisma_traice_report',
-  ];
-  
-  files.forEach((fileType, index) => {
-    setTimeout(() => {
-      downloadFile(fileType);
-    }, index * 300);
-  });
+  try {
+    const context = prepareExportContext({ saveRecoveryPoint: true });
+    const { artifacts, manifest, status } = freezeExportSnapshot(context);
+    const blob = buildStoredExportZip([...artifacts, {
+      filename: 'export_snapshot_manifest.json',
+      content: JSON.stringify(manifest, null, 2),
+    }]);
+    const draft = status.status === 'draft';
+    const name = `PRISMA-${draft ? 'DRAFT' : 'Export'}-${status.generated_at.slice(0, 10)}.zip`;
+    requestExportDownload(blob, name);
+    logExportGenerated('export_snapshot_zip', name);
+    showToast(draft
+      ? '已发起草稿下载，含私有备份。请核对 export_status.json / Draft requested; check status.'
+      : '已发起下载，含私有备份。请核对清单 / Download requested; verify the manifest.', draft ? 'warning' : 'success');
+  } catch (error) {
+    showToast('整包导出失败，请另存项目备份 / ZIP failed; save a backup: ' + error.message, 'error');
+  }
 }
 
 function generateExcel(data, type) {
-  if (data.length === 0) return '';
-  
-  const columns = Object.keys(data[0]).filter(k => !k.startsWith('_'));
-  if (type === 'excluded') {
-    columns.push('_exclude_stage', '_exclude_reason');
-  }
-  
-  const header = columns.join(',');
-  const rows = data.map(row => 
-    columns.map(col => {
-      const val = String(row[col] || '');
-      return val.includes(',') ? `"${val}"` : val;
-    }).join(',')
-  );
-  
-  return [header, ...rows].join('\n');
+  return generateExcelUTF8BOM(data, type).slice(1);
 }
 
-// UTF-8 with BOM for Excel compatibility
+// This is a public exchange view, not a copy of the import object. Explicit
+// additional columns use the public_* namespace. Internal fields, paths,
+// raw metadata and review history stay in the private project backup.
 function generateExcelUTF8BOM(data, type) {
-  console.log('📝 生成Excel调试：');
-  console.log('- 数据长度:', data.length);
-  console.log('- 类型:', type);
-  
-  if (data.length === 0) {
-    console.warn('⚠️ 数据为空，只返回BOM');
-    return '\uFEFF'; // BOM only
-  }
-  
-  console.log('- 第一条记录的字段:', Object.keys(data[0]));
-  
-  // v1.3: 定义导出字段顺序和中文列名
-  const fieldMapping = {
-    'title': '标题',
-    'authors': '作者',
-    'year': '年份',
-    'journal': '期刊',
-    'doi': 'DOI',
-    'abstract': '摘要',
-    'keywords': '关键词',
-    'type': '文献类型',
-    'database': '数据库来源',
-        'studyDesign': '研究方法',
+  const rows = Array.isArray(data) ? data : [];
+  const candidateLabels = {
     'candidate_pair_id': 'Candidate Pair ID',
     'reason_code': 'Reason Code',
     'reason_label': 'Reason Label',
@@ -9318,54 +9115,70 @@ function generateExcelUTF8BOM(data, type) {
     'right_pages': 'Right Pages',
     'right_identifier': 'Right Identifier'
   };
-  
-  // 确定要导出的列（优先使用预定义顺序，然后包含其他字段）
-  const predefinedFields = Object.keys(fieldMapping);
-  const allFields = Object.keys(data[0]).filter(k => !k.startsWith('_'));
-  const columns = [...predefinedFields.filter(f => allFields.includes(f)),
-                    ...allFields.filter(f => !predefinedFields.includes(f))];
-  
+  const resultLabels = {
+    record_id: 'record_id', report_id: 'report_id', study_id: 'study_id',
+    title: '标题', authors: '作者', year: '年份', journal: '期刊', doi: 'DOI',
+    pmid: 'pmid', pmcid: 'pmcid', abstract: '摘要', keywords: '关键词',
+    type: '文献类型', publication_type: 'publication_type', volume: 'volume',
+    issue: 'issue', pages: 'pages', language: 'language', database: '数据库来源',
+    source_database: 'source_database', acquisition_route: 'acquisition_route',
+    studyDesign: '研究方法', population: 'population', intervention: 'intervention',
+    comparison: 'comparison', outcome: 'outcome', effect_measure: 'effect_measure',
+    effect_estimate: 'effect_estimate', confidence_interval: 'confidence_interval',
+    sample_size: 'sample_size',
+  };
+  const labels = type === 'candidate_duplicates' ? candidateLabels : resultLabels;
+  const columns = Object.keys(labels);
+  if (type !== 'candidate_duplicates') {
+    const extensions = new Set();
+    rows.forEach(row => Object.keys(row).forEach(key => {
+      if (/^public_[\p{L}\p{N}_]+$/u.test(key)) extensions.add(key);
+    }));
+    columns.push(...Array.from(extensions).sort());
+  }
   if (type === 'excluded') {
+    labels._exclude_stage = '排除阶段';
+    labels._exclude_reason = '排除原因';
     columns.push('_exclude_stage', '_exclude_reason');
   }
-  
-  console.log('- 输出列:', columns);
-  
-  // Escape values properly for CSV
-  const escapeCSV = (val) => {
-    val = String(val || '');
-    // If contains comma, quote, or newline, wrap in quotes and escape quotes
-    if (val.includes(',') || val.includes('"') || val.includes('\n')) {
-      return '"' + val.replace(/"/g, '""') + '"';
+
+  function readCell(row, key) {
+    const id = row.record_id ?? row.recordId ?? row._engine_record_id ?? row.id;
+    if (key === 'record_id') return id;
+    if (key === 'report_id') {
+      const sought = type === 'included' || row._exclude_stage === 'fulltext' || row._exclude_stage === 'full_text';
+      return row.report_id ?? row.reportId ?? (sought ? id : '');
     }
-    return val;
-  };
-  
-  // v1.3: 使用中文列名
-  const header = columns.map(col => {
-    if (col === '_exclude_stage') return escapeCSV('排除阶段');
-    if (col === '_exclude_reason') return escapeCSV('排除原因');
-    return escapeCSV(fieldMapping[col] || col);
-  }).join(',');
-  
-  const rows = data.map(row => 
-    columns.map(col => {
-      if (col === '_exclude_stage' || col === '_exclude_reason') {
-        // v3.0: Include detailed exclusion information
-        return escapeCSV(row[col] || '');
-      }
-      return escapeCSV(row[col]);
-    }).join(',')
-  );
-  
-  console.log('✅ 生成了', rows.length, '行数据');
-  
-  // Add UTF-8 BOM at the beginning
-  return '\uFEFF' + [header, ...rows].join('\n');
+    if (key === 'study_id') return row.study_id ?? row.studyId;
+    if (key === 'studyDesign') return row.studyDesign ?? row.study_design;
+    if (key === 'effect_measure') return row.effect_measure ?? row.effectMeasure;
+    if (key === 'effect_estimate') return row.effect_estimate ?? row.effectEstimate;
+    if (['title','authors','year','journal','doi','abstract','keywords'].includes(key)) {
+      return getValue(row, key);
+    }
+    return row[key];
+  }
+
+  function cell(value) {
+    if (value == null) return '';
+    // Do not stringify an accidental private object into an exchange field.
+    if (Array.isArray(value)) value = value.filter(v => v != null && typeof v !== 'object').join('; ');
+    if (typeof value === 'object') return '';
+    let text = String(value);
+    if (typeof value === 'string' && /^[\s\u0000-\u001f\u200B-\u200D\uFEFF]*[=+@\-＝＋＠－]/u.test(text)
+      && !/^[+-](?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+      text = "'" + text;
+    }
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  const lines = [columns.map(key => cell(labels[key] || key)).join(',')];
+  rows.forEach(row => lines.push(columns.map(key => cell(readCell(row, key))).join(',')));
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 function serializeRisValue(value) {
-  return String(value || '').replace(/\r?\n+/g, ' ').trim();
+  return String(value ?? '').replace(/\r\n?/g, '\n').trim();
 }
 
 function splitRisAuthors(value) {
@@ -9386,7 +9199,7 @@ function getRisRecordType(record) {
 
 function appendRisLine(lines, tag, value) {
   const normalized = serializeRisValue(value);
-  if (normalized) lines.push(`${tag}  - ${normalized}`);
+  if (normalized) lines.push(`${tag}  - ${normalized.replace(/\n/g, '\n      ')}`);
 }
 
 function serializeRecordToRis(record, options = {}) {
@@ -9420,7 +9233,7 @@ function serializeRecordsToRis(records, options = {}) {
 }
 
 function serializeBibtexValue(value) {
-  return String(value || '').replace(/[{}]/g, '').replace(/\r?\n+/g, ' ').trim();
+  return globalThis.BibliographyCodec.encodeBibtex(value);
 }
 
 function makeBibtexKey(record, index) {
@@ -9472,12 +9285,12 @@ function serializeRecordsToBibtex(records, options = {}) {
   return `${list.map((record, index) => serializeRecordToBibtex(record, index, options)).join('\n\n')}\n`;
 }
 
-function generateReport(results) {
-  const timestamp = new Date().toLocaleString('zh-CN');
+function generateReport(results, generatedAt) {
+  const timestamp = generatedAt || new Date().toISOString();
   
   // v3.0: Calculate exclusion reason statistics
-  const exclusionStats = {};
-  results.excluded.forEach(record => {
+  const exclusionStats = Object.create(null);
+  (results.excluded || []).forEach(record => {
     if (record._exclude_reason) {
       exclusionStats[record._exclude_reason] = (exclusionStats[record._exclude_reason] || 0) + 1;
     }
@@ -9496,7 +9309,7 @@ function generateReport(results) {
     .map(([source, count]) => `- **${source}**: ${count}篇`)
     .join('\n');
 
-  return `# 文献筛选报告
+  return `# 文献筛选报告（${results.counts.draft!==false ? '草稿 / Draft' : '当前计数已核对'}）
 
 **生成时间:** ${timestamp}
 
@@ -9505,9 +9318,12 @@ function generateReport(results) {
 - **上传文件总数:** ${uploadedFiles.length}
 - **上传文献总数:** ${uploadedData.length}
 - **去重后文献数:** ${results.counts.after_dupes}
-- **最终纳入文献数:** ${results.counts.included}
+- **纳入报告数:** ${results.counts.included}
+- **纳入研究数:** ${results.counts.studiesIncluded ?? '未确认'}
+- **题摘复核:** 单人；全文复核：${isDualReviewMode ? '双人' : '单人'}。仅统计当前有效决定。
+- **分母:** 成功读入的题录。整文件读取失败时记录数未知，不计为零条合格文献。本图不处理更新型综述分支。
 
-## 2. 数据来源分布
+## 2. 获取途径分布（研究者登记，未登记不猜测）
 
 ${sourceDetails || '- 未记录源信息'}
 
@@ -9518,20 +9334,20 @@ ${Object.entries(columnMapping).map(([std, col]) => `- **${std}** → ${col}`).j
 ## 4. 筛选规则
 
 ### 时间窗口
-- 起始年份: ${results.rules.time_window.start_year}
-- 结束年份: ${results.rules.time_window.end_year}
+- 起始年份: ${results.rules?.time_window?.start_year ?? '—'}
+- 结束年份: ${results.rules?.time_window?.end_year ?? '—'}
 
 ### 包含关键词
-${results.rules.include_any.map(kw => `- ${kw}`).join('\n')}
+${(results.rules?.include_any || []).map(kw => `- ${kw}`).join('\n')}
 
 ### 排除关键词
-${results.rules.exclude.map(ex => `- **${ex.keyword}**: ${ex.reason}`).join('\n')}
+${(results.rules?.exclude || []).map(ex => `- **${ex.keyword}**: ${ex.reason}`).join('\n')}
 
 ### 语言要求
-${results.rules.language.allow.map(lang => `- ${lang}`).join('\n')}
+${(results.rules?.language?.allow || []).map(lang => `- ${lang}`).join('\n')}
 
 ### 必填字段
-${results.rules.required_one_of.map(f => `- ${f}`).join('\n')}
+${(results.rules?.required_one_of || []).map(f => `- ${f}`).join('\n')}
 
 ## 5. PRISMA 统计
 
@@ -9539,14 +9355,25 @@ ${results.rules.required_one_of.map(f => `- ${f}`).join('\n')}
 |------|------|
 | 识别 (数据库) | ${results.counts.identified_db} |
 | 识别 (其他来源) | ${results.counts.identified_other} |
-| 总计识别 | ${results.counts.identified_db + results.counts.identified_other} |
+| 识别 (注册平台) | ${results.counts.identified_register ?? '—'} |
+| 识别 (途径未登记) | ${results.counts.identified_unknown ?? '—'} |
+| 总计识别 | ${results.counts.identified_total ?? '—'} |
+| 疑似重复待核（对，不扣数） | ${results.counts.candidates_pending ?? '—'} |
 | 去除重复 | ${results.counts.duplicates} |
 | 去重后 | ${results.counts.after_dupes} |
+| 元数据待核 | ${results.counts.metadata_pending ?? '—'} |
+| 自动化移除 | ${results.counts.automation_excluded ?? '—'} |
+| 题摘待审 | ${results.counts.pending_ta ?? '—'} |
 | 标题/摘要筛选 | ${results.counts.screened} |
 | 标题/摘要排除 | ${results.counts.excluded_ta} |
+| 请求全文 | ${results.counts.sought ?? '—'} |
+| 未获取全文 | ${results.counts.not_retrieved ?? '—'} |
+| 待获取或复核 | ${results.counts.pending_ft ?? '—'} |
 | 全文评估 | ${results.counts.fulltext} |
 | 全文排除 | ${results.counts.excluded_ft} |
-| **最终纳入** | **${results.counts.included}** |
+| **纳入报告** | **${results.counts.included}** |
+| 尚未映射 | ${results.counts.unmapped ?? '—'} |
+| **纳入研究** | **${results.counts.studiesIncluded ?? '未确认'}** |
 
 ## 6. 人工审核详情
 
@@ -9556,33 +9383,18 @@ ${exclusionDetails || '- 未排除任何文献'}
 
 ### 排除率计算
 
-- 获取全文: ${results.counts.fulltext}篇
+- 已评估全文: ${results.counts.fulltext}篇
 - 全文排除: ${results.counts.excluded_ft}篇
 - **排除率**: ${results.counts.fulltext > 0 ? Math.round((results.counts.excluded_ft / results.counts.fulltext) * 100) : 0}%
 - **保留率**: ${results.counts.fulltext > 0 ? Math.round((results.counts.included / results.counts.fulltext) * 100) : 0}%
 
 ## 7. 方法说明
 
-### 去重方法
-- 优先按 DOI 去重
-- 其次按标题规范化（转小写、去标点、合并空格）去重
-- 跨源智能去重（同一文献若出现在多个数据库中，仅保留一条）
-
-### 筛选流程
-1. 时间窗口过滤
-2. 包含关键词匹配（title/abstract/keywords）
-3. 必填字段检查
-4. 语言过滤
-5. 排除关键词匹配（标题/摘要阶段）
-6. 全文人工审核阶段（记录详细排除原因）
-
-### 注意事项
-- 数据库来源比例基于上传文件来源实际计算
-- 全文排除为人工审核结果，包含详细的排除原因
-
----
-
-*本报告由文献快筛工具 v1.4 自动生成*
+### 去重与研究单位
+- 同类型标识符与书目信息一致才自动移除重复记录。疑似重复保留供人工判断，不按相似题名合并研究。
+- 规则仅作建议。缺年份、字段异常和未完成人工决定保留待核；全文未获取不属于全文评估后排除。
+- 每份纳入报告必须显式映射研究编号。研究数未确认时请核查报告与研究关系，勿将报告数当成研究数。
+- 逐条路径和分母检查见 prisma_counts.json，决定、历史和来源请保留项目备份。
 `;
 }
 
@@ -9750,11 +9562,11 @@ function applySampleDataPayload(payload) {
   const sourceLabel = '公开演示数据';
 
   startNewProjectSession({ forceNew: true });
-  uploadedData = records.map((record) => ({
+  uploadedData = assignPrismaIntakeIds(records.map((record) => ({
     ...record,
     _source: record._source || sourceLabel,
     _sourceFile: record._sourceFile || sourceFileName,
-  }));
+  })));
   uploadedFiles = [{
     name: sourceFileName,
     format: 'JSON',
@@ -9943,9 +9755,9 @@ function showDetailedError(errorType, details) {
 function displayFulltextReviewUI() {
   if (!screeningResults) return;
 
-  const fulltext = screeningResults.included;
+  const fulltext = getFulltextReviewRecordsForConflictState();
+  const en = document.documentElement.lang === 'en';
   document.getElementById('fulltext-total').textContent = fulltext.length;
-  document.getElementById('fulltext-obtained').textContent = fulltext.length;
   renderConservativeAiStep4ContextBanner();
 
   // Create review table
@@ -9961,7 +9773,7 @@ function displayFulltextReviewUI() {
       <th style="width: 5%;">序号</th>
       <th style="width: 32%;">标题</th>
       <th style="width: 32%;">摘要</th>
-      <th style="width: 18%;">排除原因</th>
+      <th style="width: 18%;">${en ? 'My decision' : '我的决定'}</th>
       <th style="width: 10%;">操作</th>
     </tr>
   `;
@@ -9977,11 +9789,14 @@ function displayFulltextReviewUI() {
     tr.id = `fulltext-review-row-${idx}`;
     tr.setAttribute('data-record-id', recordId);
     const excludeSelect = `
-      <select id="exclude-${idx}" class="form-input" onchange="updateFulltextStats()" style="width: 100%; padding: var(--space-8);">
-        <option value="">保留</option>
-        <option value="__uncertain__">暂不确定</option>
-        ${optionHTML}
+      <select id="exclude-${idx}" aria-label="${en ? 'Decision' : '复核判断'} ${idx+1}" class="form-input" onchange="submitFulltextDecisions([${idx}])" style="width: 100%; padding: var(--space-8);">
+        <option value="">${en ? 'Pending' : '待审'}</option>
+        <option value="__include__">${en ? 'Include' : '纳入'}</option>
+        <option value="__not_retrieved__">${en ? 'Full text not retrieved' : '未获取全文'}</option>
+        <option value="__uncertain__">${en ? 'Uncertain' : '暂不确定'}</option>
+        <optgroup label="${en ? 'Exclude: reason' : '排除：选择理由'}">${optionHTML}</optgroup>
       </select>
+      <small id="review-state-${idx}"></small>
     `;
 
     const abstractText = getValue(record, 'abstract');
@@ -10001,7 +9816,7 @@ function displayFulltextReviewUI() {
 
     const fulltextInfo = getFulltextLinkInfo(record);
     const fulltextAction = fulltextInfo.url
-      ? `<a class="btn-link" href="${escapeHTML(fulltextInfo.url)}" target="_blank" rel="noopener noreferrer">查看全文</a>`
+      ? `<button class="btn-link" type="button" onclick="viewFulltext(${idx})" title="${escapeHTML(fulltextInfo.url)}">${en ? 'View full text' : '查看全文'} ↗ ${escapeHTML(fulltextInfo.host)}</button>`
       : `<button class="btn-link" type="button" disabled title="无可用全文链接">无可用全文链接</button>`;
     
     tr.innerHTML = `
@@ -10019,43 +9834,13 @@ function displayFulltextReviewUI() {
   tableContainer.innerHTML = '';
   tableContainer.appendChild(table);
 
-  // Restore existing selections (collaboration or single-review draft)
-  const draft = screeningResults.manualReviewDraft && typeof screeningResults.manualReviewDraft === 'object'
-    ? screeningResults.manualReviewDraft
-    : {};
-  fulltext.forEach((_, idx) => {
-    const select = document.getElementById(`exclude-${idx}`);
-    if (!select) return;
-
-    // Collaboration: restore current role's decision if present
-    if (currentUserSession && projectData && projectData.reviewDecisions) {
-      const d = projectData.reviewDecisions[currentUserSession.role]?.[idx]?.decision;
-      if (typeof d === 'string') {
-        select.value = d;
-        return;
-      }
-    }
-
-    if (isDualReviewMode) {
-      const decisionEntry = getReviewerDecisionEntry(currentReviewer, idx);
-      if (decisionEntry) {
-        select.value = decisionEntry.decision || getFulltextSelectValueFromDecision(decisionEntry);
-        return;
-      }
-    }
-
-    // Single-review draft
-    const v = draft[idx];
-    if (typeof v === 'string') {
-      select.value = v;
-    }
-  });
+  loadReviewerDecisions();
 
   // Clear selection
   selectedRecords.clear();
   currentDefaultExclusion = '';
 
-  updateExclusionStats();
+  updateFulltextStats();
   
   // v4.1: Add keyboard event listener for Step 4
   addKeyboardShortcuts();
@@ -10071,7 +9856,7 @@ function calculateKappa(decisions1, decisions2) {
   }
 
   const n = decisions1.length;
-  if (n === 0) return { kappa: 0, interpretation: '无数据', confusionMatrix: {} };
+  if (n === 0) return { kappa: null, interpretation: '无数据', confusionMatrix: {} };
 
   // Create confusion matrix
   const categories = [...new Set([...decisions1, ...decisions2])];
@@ -10102,11 +9887,12 @@ function calculateKappa(decisions1, decisions2) {
   });
 
   // Calculate Cohen's kappa
-  const kappa = Pe === 1 ? 1 : (Po - Pe) / (1 - Pe);
+  const kappa = Pe === 1 ? null : (Po - Pe) / (1 - Pe);
   
   // Interpret kappa value
   let interpretation;
-  if (kappa < 0) interpretation = '一致性极差';
+  if (kappa === null) interpretation = 'N/A';
+  else if (kappa < 0) interpretation = '一致性极差';
   else if (kappa < 0.20) interpretation = '一致性轻微';
   else if (kappa < 0.40) interpretation = '一致性一般';
   else if (kappa < 0.60) interpretation = '一致性中等';
@@ -10114,7 +9900,7 @@ function calculateKappa(decisions1, decisions2) {
   else interpretation = '一致性极佳';
 
   return {
-    kappa: Math.round(kappa * 1000) / 1000,
+    kappa: kappa === null ? null : Math.round(kappa * 1000) / 1000,
     observedAgreement: Math.round(Po * 1000) / 1000,
     expectedAgreement: Math.round(Pe * 1000) / 1000,
     interpretation,
@@ -10175,6 +9961,7 @@ function calculateReliabilityStats(reviewerADecisions, reviewerBDecisions) {
 }
 
 function interpretKappa(kappa) {
+  if (!Number.isFinite(kappa)) return 'N/A';
   if (kappa < 0) return '一致性极差';
   if (kappa < 0.20) return '一致性轻微';
   if (kappa < 0.40) return '一致性一般';
@@ -10189,332 +9976,151 @@ function addKeyboardShortcuts() {
 }
 
 function handleKeyboardShortcut(e) {
-  if (currentStep !== 4) return;
-
-  const key = e.key;
-  
-  // Number keys 1-6 for exclusion reasons
-  if (key >= '1' && key <= '6') {
-    const reasons = (Array.isArray(exclusionReasons) && exclusionReasons.length)
-      ? exclusionReasons
-      : DEFAULT_EXCLUSION_REASONS;
-    const reason = (reasons[parseInt(key) - 1] || '').trim();
-    if (reason) setDefaultExclusion(reason);
-    e.preventDefault();
-  }
-  
-  // Space to skip
-  if (key === ' ') {
-    const selects = document.querySelectorAll('select[id^="exclude-"]');
-    for (let select of selects) {
-      if (!select.value) {
-        select.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        break;
-      }
+  if (currentStep !== 4 || e.defaultPrevented || e.isComposing || e.keyCode === 229
+    || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey
+    || e.target?.closest?.('input, select, textarea, button, a, [contenteditable], [role="dialog"]')
+    || document.querySelector('#disagreement-modal, #abstract-modal, dialog[open]')) return;
+  if (/^[1-6]$/.test(e.key)) {
+    const reason = exclusionReasons[Number(e.key) - 1];
+    if (reason) {
+      setDefaultExclusion(reason);
+      e.preventDefault();
     }
-    e.preventDefault();
-  }
-  
-  // Arrow keys for navigation
-  if (key === 'ArrowUp' || key === 'ArrowDown') {
-    const selects = Array.from(document.querySelectorAll('select[id^="exclude-"]'));
-    const focused = document.activeElement;
-    const currentIndex = selects.indexOf(focused);
-    
-    if (currentIndex !== -1) {
-      const nextIndex = key === 'ArrowDown' ? currentIndex + 1 : currentIndex - 1;
-      if (nextIndex >= 0 && nextIndex < selects.length) {
-        selects[nextIndex].focus();
-        selects[nextIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }
-    e.preventDefault();
-  }
-}
-
-function updateFulltextStats() {
-  if (!screeningResults) return;
-  
-  const fulltext = screeningResults.included;
-  let excludedCount = 0;
-  
-  // Store current user's decisions
-  if (isDualReviewMode) {
-    const activeSelect = typeof document !== 'undefined' ? document.activeElement : null;
-    const activeIndex = activeSelect && activeSelect.id && activeSelect.id.startsWith('exclude-')
-      ? Number(activeSelect.id.replace('exclude-', ''))
-      : null;
-    const indexesToRecord = Number.isFinite(activeIndex)
-      ? [activeIndex]
-      : Array.from({ length: fulltext.length }, (_, index) => index);
-
-    indexesToRecord.forEach((idx) => {
-      const select = document.getElementById(`exclude-${idx}`);
-      if (select) {
-        const entry = recordFulltextReviewerDecision(idx, select.value || '', {
-          slot: currentUserSession ? getReviewerSlotFromRole(currentUserSession.role) : currentReviewer,
-          reviewerId: currentUserSession?.role === 'reviewer-b' ? 'reviewer_B' : `reviewer_${currentReviewer}`,
-        });
-
-        if (entry?.normalizedDecision === 'exclude') {
-          excludedCount++;
-        }
-      }
-    });
-    
-    // Auto-save decisions
-    if (currentUserSession && projectData) saveProjectData();
-    
-    // Update collaboration status
-    updateCollaborationStatus();
-    
-    refreshDualReviewConflictState({ auditNewConflicts: true });
-    persistCurrentProjectState();
-
-    // Check if both reviewers have completed and calculate kappa
-    checkAndCalculateKappa();
-  } else {
-    // Fallback for non-collaborative mode
-    fulltext.forEach((record, idx) => {
-      const select = document.getElementById(`exclude-${idx}`);
-      if (select) {
-        setManualReviewDraftDecision(idx, select.value || '');
-        const selection = normalizeFulltextSelection(select.value || '');
-        if (selection.decision === 'exclude') excludedCount++;
-      }
-    });
-  }
-  
-  if (isDualReviewMode) {
-    excludedCount = fulltext.reduce((count, _record, idx) => {
-      const entry = getReviewerDecisionEntry(currentReviewer, idx);
-      return count + (entry?.normalizedDecision === 'exclude' ? 1 : 0);
-    }, 0);
-  }
-
-  const includedCount = fulltext.length - excludedCount;
-  const rate = fulltext.length > 0 ? Math.round((excludedCount / fulltext.length) * 100) : 0;
-  
-  document.getElementById('fulltext-excluded').textContent = excludedCount;
-  document.getElementById('fulltext-included').textContent = includedCount;
-  document.getElementById('fulltext-rate').textContent = rate + '%';
-
-  if (isDualReviewMode) {
-    updateDualReviewStats();
-  }
-}
-
-// Update collaboration status in UI
-function updateCollaborationStatus() {
-  if (!projectData || !currentUserSession) return;
-  
-  const reviewerAStatus = document.getElementById('reviewer-a-status');
-  const reviewerBStatus = document.getElementById('reviewer-b-status');
-  
-  if (!reviewerAStatus || !reviewerBStatus) return;
-  
-  const reviewerA = projectData.reviewers['reviewer-a'];
-  const reviewerB = projectData.reviewers['reviewer-b'];
-  const decisionsA = projectData.reviewDecisions['reviewer-a'] || {};
-  const decisionsB = projectData.reviewDecisions['reviewer-b'] || {};
-  
-  const totalRecords = screeningResults ? screeningResults.included.length : 0;
-  const completedA = Object.keys(decisionsA).length;
-  const completedB = Object.keys(decisionsB).length;
-  
-  // Update reviewer A status
-  if (reviewerA) {
-    reviewerAStatus.innerHTML = `
-      <strong>${reviewerA.username}</strong><br>
-      <small>进度: ${completedA}/${totalRecords} (${Math.round((completedA/totalRecords)*100) || 0}%)</small>
-    `;
-  } else {
-    reviewerAStatus.innerHTML = '<span style="opacity: 0.7;">等待加入...</span>';
-  }
-  
-  // Update reviewer B status  
-  if (reviewerB) {
-    reviewerBStatus.innerHTML = `
-      <strong>${reviewerB.username}</strong><br>
-      <small>进度: ${completedB}/${totalRecords} (${Math.round((completedB/totalRecords)*100) || 0}%)</small>
-    `;
-  } else {
-    reviewerBStatus.innerHTML = '<span style="opacity: 0.7;">等待加入...</span>';
-  }
-}
-
-// Check if both reviewers completed and calculate kappa
-function checkAndCalculateKappa() {
-  if (!projectData || !screeningResults) return;
-  
-  const decisionsA = projectData.reviewDecisions['reviewer-a'] || {};
-  const decisionsB = projectData.reviewDecisions['reviewer-b'] || {};
-  const totalRecords = screeningResults.included.length;
-  
-  const completedA = Object.keys(decisionsA).length === totalRecords;
-  const completedB = Object.keys(decisionsB).length === totalRecords;
-  
-  if (completedA && completedB) {
-    // Both reviewers completed, calculate kappa
-    const reviewerADecisions = [];
-    const reviewerBDecisions = [];
-    
-    for (let i = 0; i < totalRecords; i++) {
-      const decisionA = decisionsA[i] ? decisionsA[i].decision : '';
-      const decisionB = decisionsB[i] ? decisionsB[i].decision : '';
-      reviewerADecisions.push(decisionA);
-      reviewerBDecisions.push(decisionB);
-    }
-    
-    try {
-      const stats = calculateReliabilityStats(reviewerADecisions, reviewerBDecisions);
-      displayKappaResults(stats);
-      document.getElementById('kappa-analysis').classList.remove('hidden');
-      applyModeGating(runtimeMode);
-      
-      // Show notification
-      showToast('🎉 双人审查已完成！一致性分析已生成。', 'success');
-    } catch (error) {
-      console.error('Kappa calculation error:', error);
-      showToast('⚠️ 一致性计算出现错误，请检查数据完整性。', 'warning');
+  } else if (e.key === ' ') {
+    const next = Array.from(document.querySelectorAll('select[id^="exclude-"]')).find(s => !s.value);
+    if (next) {
+      next.focus();
+      next.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      e.preventDefault();
     }
   }
 }
 
-// v3.0: Update exclusion statistics
-function updateExclusionStats() {
-  if (!screeningResults) return;
-
-  const fulltext = screeningResults.included;
-  const reasonCounts = {};
-  let excludedCount = 0;
-
-  // Collect all selected reasons
-  fulltext.forEach((record, idx) => {
-    const select = document.getElementById(`exclude-${idx}`);
-    if (select) {
-      const reason = select.value;
-      if (reason) {
-        excludedCount++;
-        reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
-      }
+function updateFulltextStats(options = {}) {
+  if (!screeningResults || !DUAL_REVIEW_ENGINE) return;
+  const states = getCurrentFulltextReviewStates();
+  const en = document.documentElement.lang === 'en';
+  syncDualReviewResultsFromDecisions(states);
+  const { exportGate, agreementMetrics } = refreshDualReviewConflictState({ ...options, screeningStates: states });
+  const counts = { include: 0, exclude: 0, not_retrieved: 0 };
+  const reasons = new Map();
+  const labels = {
+    pending_A: en ? 'Awaiting A' : '待 A 审',
+    pending_B: en ? 'Awaiting B' : '待 B 审',
+    pending_both: en ? 'Awaiting A and B' : '待 A、B 审',
+    pending_single: en ? 'Pending' : '待审',
+    pending_confirmation: en ? 'Confirm decision' : '待确认',
+    conflict: en ? 'Disagreement' : '待裁决',
+    reopened: en ? 'Reopened' : '已重开，待裁决',
+    resolved: en ? 'Resolved' : '已裁决',
+    agree_include: en ? 'Both include' : '一致纳入',
+    agree_exclude: en ? 'Both exclude' : '一致排除',
+    agree_not_retrieved: en ? 'Both: not retrieved' : '一致未获取',
+  };
+  const seed = screeningResults.reviewerSeedSlot;
+  states.forEach((row, index) => {
+    const effective = row.effectiveDecision;
+    if (effective) counts[effective.decision]++;
+    if (effective?.decision === 'exclude') {
+      const reason = getFulltextSelectValueFromDecision(effective);
+      reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    }
+    const label = document.getElementById(`review-state-${index}`);
+    if (label) {
+      const vote = row['reviewer' + currentReviewer];
+      label.textContent = seed
+        ? (vote && vote.decision !== 'pending' ? (en ? 'Recorded' : '已记录') : (en ? 'Pending' : '待审'))
+        : (labels[row.status] || '');
     }
   });
 
-  const includedCount = fulltext.length - excludedCount;
-  const excludeRate = fulltext.length > 0 ? Math.round((excludedCount / fulltext.length) * 100) : 0;
+  const assessed = counts.include + counts.exclude;
+  document.getElementById('fulltext-obtained').textContent = assessed;
+  document.getElementById('fulltext-excluded').textContent = counts.exclude;
+  document.getElementById('fulltext-included').textContent = counts.include;
+  document.getElementById('fulltext-rate').textContent = assessed ? Math.round(counts.exclude * 100 / assessed) + '%' : '—';
+  const summary = document.getElementById('exclusion-reasons-summary');
+  if (summary) summary.textContent = Array.from(reasons, ([reason, n]) => `${reason}: ${n}`).join(' · ');
 
-  document.getElementById('fulltext-excluded').textContent = excludedCount;
-  document.getElementById('fulltext-included').textContent = includedCount;
-  document.getElementById('fulltext-rate').textContent = excludeRate + '%';
-
-  // Display reason summary
-  const summaryDiv = document.getElementById('exclusion-reasons-summary');
-  if (excludedCount > 0) {
-    const reasons = Object.entries(reasonCounts)
-      .map(([reason, count]) => `<div style="margin-bottom: var(--space-8);"><strong>${reason}:</strong> ${count}篇 (${Math.round((count/excludedCount)*100)}%)</div>`)
-      .join('');
-    
-    summaryDiv.innerHTML = `
-      <div class="info-box" style="background: var(--color-bg-4);">
-        <h4 style="margin-bottom: var(--space-12);">排除原因详细统计</h4>
-        ${reasons}
-      </div>
-    `;
-  } else {
-    summaryDiv.innerHTML = '';
+  const completed = slot => states.filter(row => {
+    const vote = row['reviewer' + slot];
+    return vote && vote.decision !== 'pending';
+  }).length;
+  const total = states.length;
+  const progress = document.getElementById('review-progress');
+  const pending = exportGate.pendingReviewCount;
+  const unresolved = exportGate.unresolvedScreeningConflictCount;
+  const action = unresolved ? (en ? 'View Disagreements' : '查看分歧文献')
+    : pending ? (en ? 'Complete pending decisions' : '补齐待审决定') : (en ? 'Finalize review' : '完成复核');
+  if (progress) {
+    if (seed) progress.textContent = en
+      ? `Full-text task · Reviewer ${seed} · ${completed(seed)}/${total} recorded. Export your Reviewer Decision Bundle and return it to the owner.`
+      : `全文任务 · 审查员 ${seed} · 已记录 ${completed(seed)}/${total}。请导出本人的决定包，交回主端合并。`;
+    else progress.textContent = en
+      ? `${isDualReviewMode ? 'Reviewer ' + currentReviewer : 'Single review'} · Full text · ${pending} pending · ${unresolved} unresolved · ${counts.not_retrieved} not retrieved. ${action}.`
+      : `${isDualReviewMode ? '审查员 ' + currentReviewer : '单审'} · 全文 · 待审 ${pending} · 待裁决 ${unresolved} · 未获取 ${counts.not_retrieved}。下一步：${action}。`;
   }
+  for (const slot of ['A', 'B']) {
+    const element = document.getElementById(`reviewer-${slot.toLowerCase()}-status`);
+    if (element) element.textContent = `${slot}: ${completed(slot)}/${total}`;
+  }
+  const panel = document.getElementById('kappa-analysis');
+  panel?.classList.toggle('hidden', !isDualReviewMode || Boolean(seed) || !agreementMetrics);
+  if (agreementMetrics && !seed) {
+    const paired = agreementMetrics.sampleSize;
+    const rate = agreementMetrics.percentAgreementPercent;
+    const kappa = Number.isFinite(agreementMetrics.kappa) ? agreementMetrics.kappa : 'N/A';
+    document.getElementById('kappa-results').textContent = en
+      ? `Independent pairs: ${paired} · agreement: ${rate}% · κ: ${kappa}. Adjudication does not change agreement.`
+      : `独立配对 ${paired} · 一致率 ${rate}% · κ：${kappa}。裁决不改变独立一致率。`;
+    document.getElementById('disagreement-count').textContent = unresolved;
+  }
+  if (!seed && typeof refreshPrismaLedger === 'function') refreshPrismaLedger();
 }
 
 // v3.0: Finalize fulltext review and generate final results
 function finalizeFulltextReview() {
-  if (!screeningResults) return;
+  if (!screeningResults || !DUAL_REVIEW_ENGINE || !REVIEWER_BUNDLE_ENGINE) return;
+  const en = document.documentElement.lang === 'en';
+  if (screeningResults.reviewerSeedSlot || runtimeMode === RUNTIME_MODE.DUAL_SECONDARY) {
+    showToast(en ? 'Export your decision bundle for the owner.' : '请导出本人的决定包，交回主端合并。', 'warning');
+    return;
+  }
+  const records = getFulltextReviewRecordsForConflictState();
+  const states = getCurrentFulltextReviewStates();
+  const gate = getUnresolvedConflictGateStatus();
+  if (states.length !== records.length || states.some(row => !row.effectiveDecision)) {
+    const unresolved = gate.unresolvedScreeningConflictCount;
+    showToast(en
+      ? `Draft only: ${gate.pendingReviewCount} incomplete, ${unresolved} unresolved. Complete the pending rows or open View Disagreements.`
+      : `当前为草稿：${gate.pendingReviewCount} 条待审、${unresolved} 条待裁决。请补齐判断或点击“查看分歧文献”。`, 'warning');
+    const first = states.findIndex(row => !row.effectiveDecision);
+    document.getElementById(`exclude-${first}`)?.focus();
+    return;
+  }
 
-  const fulltext = screeningResults.included;
-  const excluded_ft = [];
   const included = [];
-
-  fulltext.forEach((record, idx) => {
-    const select = document.getElementById(`exclude-${idx}`);
-    const selection = normalizeFulltextSelection(select ? select.value : '');
-    if (selection.decision === 'exclude') {
-      excluded_ft.push({
-        ...record,
-        _exclude_reason: selection.exclusionReason,
-        _exclude_stage: 'fulltext'
-      });
-    } else if (selection.decision === 'include') {
-      included.push(record);
-    }
+  const excluded = (screeningResults.excluded || []).filter(r => !['fulltext', 'not_retrieved'].includes(r._exclude_stage));
+  const notRetrieved = [];
+  states.forEach(({effectiveDecision: decision}, index) => {
+    const record = records[index];
+    if (decision.decision === 'include') included.push(record);
+    else if (decision.decision === 'not_retrieved') notRetrieved.push(record);
+    else excluded.push({ ...record, _exclude_stage: 'fulltext', _exclude_reason: getFulltextSelectValueFromDecision(decision) });
   });
-
-  if (typeof upsertScreeningDecisionSafe === 'function' && typeof appendAuditEventsSafe === 'function') {
-    const reviewEvents = [];
-    fulltext.forEach((record, idx) => {
-      const select = document.getElementById(`exclude-${idx}`);
-      const recordId = getRecordAuditId(record, idx);
-      const selection = normalizeFulltextSelection(select ? select.value : '');
-      const isExcluded = selection.decision === 'exclude';
-      const exclusionReason = isExcluded ? normalizeAuditExclusionReason(selection.exclusionReason) : '';
-      const decision = selection.decision;
-
-      upsertScreeningDecisionSafe({
-        recordId,
-        stage: 'full_text',
-        decision,
-        exclusionReason,
-        reviewerId: getCurrentReviewerId(),
-        source: 'human',
-        notes: isExcluded ? selection.exclusionReason : '',
-        metadata: {
-          originalReason: isExcluded ? selection.exclusionReason : '',
-          originalSelection: selection.originalValue,
-          reviewIndex: idx,
-        },
-      }, { persist: false });
-      reviewEvents.push({
-      eventType: 'manual_screening_decision',
-        recordId,
-        after: {
-          stage: 'full_text',
-          decision,
-          exclusionReason,
-        },
-        reason: exclusionReason,
-        source: 'human',
-        metadata: {
-          originalReason: isExcluded ? selection.exclusionReason : '',
-          originalSelection: selection.originalValue,
-          reviewIndex: idx,
-        },
-      });
-    });
-    appendAuditEventsSafe(reviewEvents, { persist: false });
-  }
-
-  console.log('📋 完成人工审核调试：');
-  console.log('- 全文评估文献数:', fulltext.length);
-  console.log('- 人工排除文献数:', excluded_ft.length);
-  console.log('- 最终纳入文献数:', included.length);
-  console.log('- 原有TA排除文献数:', screeningResults.excluded.length);
-
-  // Update screening results with manual review data
-  screeningResults.included = included;
-  screeningResults.excluded = [...screeningResults.excluded, ...excluded_ft];
-  screeningResults.counts.excluded_ft = excluded_ft.length;
-  screeningResults.counts.included = included.length;
-
-  console.log('- 更新后总排除文献数:', screeningResults.excluded.length);
-
-  // v2.2: Go to Step 5 (Quality Assessment)
-  persistCurrentProjectState();
-  if (FEATURE_FLAGS.ENABLE_QUALITY_ASSESSMENT) {
-    prepareQualityAssessmentShell({ silent: true });
-  }
+  Object.assign(screeningResults, {
+    fulltextRecords: records, included, excluded, notRetrieved, reviewFinalization: fulltextReviewFingerprint(states),
+  });
+  Object.assign(screeningResults.counts, {
+    excluded_ft: excluded.filter(r => r._exclude_stage === 'fulltext').length,
+    not_retrieved: notRetrieved.length, included: included.length,
+  });
+  if (typeof refreshPrismaLedger === 'function') refreshPrismaLedger();
   goToStep5();
   scrollToStep(5);
   createProjectHistorySnapshot('fulltext_finalized', 'After fulltext review finalized');
-  showToast('✅ 全文复核完成，已进入质量评价步骤', 'success');
+  persistCurrentProjectState();
+  showToast(en ? 'Full-text review finalized. Continue with appraisal.' : '全文复核完成，已进入质量评价步骤。', 'success');
 }
 
 // v1.4: View fulltext in a new tab (DOI preferred)
@@ -10524,8 +10130,20 @@ function normalizeDoi(doi) {
   return s.replace(/^https?:\/\/doi\.org\//i, '').trim();
 }
 
+function parseFulltextHttpUrl(value) {
+  const text = String(value || '').trim();
+  if (!/^https?:\/\//i.test(text) || /[\u0000-\u001F\u007F]/.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function looksLikeHttpUrl(url) {
-  return /^https?:\/\//i.test(String(url || '').trim());
+  return Boolean(parseFulltextHttpUrl(url));
 }
 
 function getFulltextLinkInfo(record) {
@@ -10541,25 +10159,27 @@ function getFulltextLinkInfo(record) {
     { value: record.url, source: 'url' },
     { value: record.link, source: 'url' }
   ];
-  const urlEntry = candidateFields.find((entry) => looksLikeHttpUrl(entry.value));
-  if (urlEntry) return { url: String(urlEntry.value).trim(), source: urlEntry.source };
+  for (const field of candidateFields) {
+    const parsed = parseFulltextHttpUrl(field.value);
+    if (parsed) return { url: parsed.href, host: parsed.host, source: field.source };
+  }
 
   const doi = normalizeDoi(getValue(record, 'doi') || record.doi);
-  if (doi) {
-    return { url: `https://doi.org/${encodeURIComponent(doi)}`, source: 'doi' };
+  if (/^10\.\d{4,9}\/\S+$/i.test(doi)) {
+    return { url: `https://doi.org/${encodeURIComponent(doi)}`, host: 'doi.org', source: 'doi' };
   }
 
   const pmid = String(record.pmid || record.PMID || '').trim();
   if (pmid && /^\d+$/.test(pmid)) {
-    return { url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`, source: 'pmid' };
+    return { url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`, host: 'pubmed.ncbi.nlm.nih.gov', source: 'pmid' };
   }
 
-  return { url: '', source: 'none' };
+  return { url: '', host: '', source: 'none' };
 }
 
 function viewFulltext(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const info = getFulltextLinkInfo(record);
@@ -10568,12 +10188,16 @@ function viewFulltext(idx) {
     return;
   }
 
+  const identifier = info.source === 'doi' ? 'DOI' : info.source === 'pmid' ? 'PMID' : '';
+  const notice = `将在新标签页打开外部网站 ${info.host}，并向该网站发送本条文献的${identifier || '已保存网址（可能包含查询参数）'}。网站可能继续跳转。确定打开吗？取消则不发送。\n\n` +
+    `Open ${info.host} in a new tab and send this record’s ${identifier || 'stored URL (including any query parameters)'}? The site may redirect. Cancel to send nothing.`;
+  if (typeof window.confirm !== 'function' || !window.confirm(notice)) return;
   window.open(info.url, '_blank', 'noopener,noreferrer');
 }
 
 function openAbstractModal(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const title = escapeHTML(getValue(record, 'title'));
@@ -10616,37 +10240,6 @@ function openAbstractModal(idx) {
   showModal(modalHTML);
 }
 
-function translateRecordToChinese(idx) {
-  if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
-  if (!record) return;
-
-  const titleText = String(getValue(record, 'title') || '').trim();
-  const abstractText = String(getValue(record, 'abstract') || '').trim();
-  const parts = [];
-
-  if (titleText) {
-    parts.push(`Title:\n${titleText}`);
-  }
-  if (abstractText) {
-    parts.push(`Abstract:\n${abstractText}`);
-  }
-
-  if (parts.length === 0) {
-    showToast('当前记录没有可翻译的标题或摘要', 'warning');
-    return;
-  }
-
-  const payload = parts.join('\n\n').slice(0, 4500);
-  const translateUrl = 'https://translate.google.com/?sl=auto&tl=zh-CN&text=' + encodeURIComponent(payload) + '&op=translate';
-  window.open(translateUrl, '_blank', 'noopener,noreferrer');
-}
-
-function openRecordTranslationInNewTab(payload) {
-  const translateUrl = 'https://translate.google.com/?sl=auto&tl=zh-CN&text=' + encodeURIComponent(payload) + '&op=translate';
-  window.open(translateUrl, '_blank', 'noopener,noreferrer');
-}
-
 function parseInlineTranslationResult(data) {
   if (!Array.isArray(data)) return '';
   const sentenceGroups = Array.isArray(data[0]) ? data[0] : [];
@@ -10658,7 +10251,7 @@ function parseInlineTranslationResult(data) {
 
 function openAbstractModal(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const title = escapeHTML(getValue(record, 'title'));
@@ -10705,75 +10298,9 @@ function openAbstractModal(idx) {
   showModal(modalHTML);
 }
 
-async function translateRecordToChinese(idx) {
-  if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
-  if (!record) return;
-
-  const titleText = String(getValue(record, 'title') || '').trim();
-  const abstractText = String(getValue(record, 'abstract') || '').trim();
-  const parts = [];
-
-  if (titleText) {
-    parts.push(`Title:\n${titleText}`);
-  }
-  if (abstractText) {
-    parts.push(`Abstract:\n${abstractText}`);
-  }
-
-  if (parts.length === 0) {
-    showToast('å½“å‰è®°å½•æ²¡æœ‰å¯ç¿»è¯‘çš„æ ‡é¢˜æˆ–æ‘˜è¦', 'warning');
-    return;
-  }
-
-  const payload = parts.join('\n\n').slice(0, 4500);
-  const panel = document.getElementById('record-translation-panel');
-  const content = document.getElementById('record-translation-content');
-  const button = document.getElementById(`translate-record-btn-${idx}`);
-  const originalLabel = button ? button.textContent : '';
-
-  if (panel && content) {
-    panel.style.display = 'block';
-    content.textContent = 'æ­£åœ¨ç¿»è¯‘...';
-  }
-  if (button) {
-    button.disabled = true;
-    button.textContent = 'ç¿»è¯‘ä¸­...';
-  }
-
-  try {
-    const response = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + encodeURIComponent(payload));
-    if (!response.ok) {
-      throw new Error('translation_http_' + response.status);
-    }
-
-    const data = await response.json();
-    const translatedText = parseInlineTranslationResult(data);
-    if (!translatedText) {
-      throw new Error('translation_empty');
-    }
-
-    if (content) {
-      content.textContent = translatedText;
-    }
-    showToast('å·²ç”Ÿæˆé¡µå†…ä¸­æ–‡ç¿»è¯‘', 'success');
-  } catch (error) {
-    if (content) {
-      content.textContent = 'é¡µå†…ç¿»è¯‘æš‚æ—¶ä¸å¯ç”¨ï¼Œå·²ä¸ºä½ æ‰“å¼€æ–°æ ‡ç­¾ç¿»è¯‘ã€‚';
-    }
-    openRecordTranslationInNewTab(payload);
-    showToast('é¡µå†…ç¿»è¯‘å¤±è´¥ï¼Œå·²è‡ªåŠ¨åˆ‡æ¢ä¸ºæ–°æ ‡ç­¾ç¿»è¯‘', 'warning');
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.textContent = originalLabel || 'é¡µå†…ç¿»è¯‘æœ¬æ¡æ–‡çŒ®';
-    }
-  }
-}
-
 function openAbstractModal(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const uiText = {
@@ -10837,71 +10364,14 @@ function openAbstractModal(idx) {
   showModal(modalHTML);
 }
 
-async function translateRecordToChinese(idx) {
-  if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
-  if (!record) return;
-
-  const titleText = String(getValue(record, 'title') || '').trim();
-  const abstractText = String(getValue(record, 'abstract') || '').trim();
-  const parts = [];
-
-  if (titleText) parts.push(`Title:\n${titleText}`);
-  if (abstractText) parts.push(`Abstract:\n${abstractText}`);
-
-  if (parts.length === 0) {
-    showToast('\u5F53\u524D\u8BB0\u5F55\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u6807\u9898\u6216\u6458\u8981', 'warning');
-    return;
-  }
-
-  const payload = parts.join('\n\n').slice(0, 4500);
-  const panel = document.getElementById('record-translation-panel');
-  const content = document.getElementById('record-translation-content');
-  const button = document.getElementById(`translate-record-btn-${idx}`);
-  const originalLabel = button ? button.textContent : '';
-
-  if (panel && content) {
-    panel.style.display = 'block';
-    content.textContent = '\u6B63\u5728\u7FFB\u8BD1...';
-  }
-  if (button) {
-    button.disabled = true;
-    button.textContent = '\u7FFB\u8BD1\u4E2D...';
-  }
-
-  try {
-    const response = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + encodeURIComponent(payload));
-    if (!response.ok) throw new Error('translation_http_' + response.status);
-
-    const data = await response.json();
-    const translatedText = parseInlineTranslationResult(data);
-    if (!translatedText) throw new Error('translation_empty');
-
-    if (content) content.textContent = translatedText;
-    showToast('\u5DF2\u751F\u6210\u9875\u5185\u4E2D\u6587\u7FFB\u8BD1', 'success');
-  } catch (error) {
-    if (content) {
-      content.textContent = '\u9875\u5185\u7FFB\u8BD1\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5DF2\u4E3A\u4F60\u6253\u5F00\u65B0\u6807\u7B7E\u7FFB\u8BD1\u3002';
-    }
-    openRecordTranslationInNewTab(payload);
-    showToast('\u9875\u5185\u7FFB\u8BD1\u5931\u8D25\uFF0C\u5DF2\u81EA\u52A8\u5207\u6362\u4E3A\u65B0\u6807\u7B7E\u7FFB\u8BD1', 'warning');
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.textContent = originalLabel || '\u9875\u5185\u7FFB\u8BD1\u672C\u6761\u6587\u732E';
-    }
-  }
-}
-
 // v3.0: Add exclusion reason to UI
 function addExclusionReason(reasonName, description) {
-  const fulltext = screeningResults.included;
   const firstEmpty = Array.from(document.querySelectorAll('select[id^="exclude-"]'))
     .findIndex(select => !select.value);
   
   if (firstEmpty >= 0) {
     document.getElementById(`exclude-${firstEmpty}`).value = reasonName;
-    updateExclusionStats();
+    submitFulltextDecisions([firstEmpty]);
     showToast(`已为第${firstEmpty + 1}篇添加排除原因: ${reasonName}`, 'success');
   } else {
     showToast('未找到可用的记录位置', 'warning');
@@ -10912,18 +10382,13 @@ function addExclusionReason(reasonName, description) {
 let autoSaveEnabled = false;
 let autoSaveInterval = null;
 
-function saveProject() {
-  if (!uploadedData || uploadedData.length === 0) {
-    showToast('没有可保存的数据', 'warning');
-    return;
-  }
-
+function buildProjectBackupForExport(timestamp = new Date().toISOString(), manifest = projectManifest) {
   ensureProjectId();
   const safeTemplate = sanitizeExclusionTemplate(exclusionReasons);
 
   const state = {
     version: APP_RELEASE_VERSION,
-    timestamp: new Date().toISOString(),
+    timestamp,
     projectId: currentProjectId,
     reviewMode: isDualReviewMode ? 'dual' : 'single',
     uploadedData: uploadedData,
@@ -10937,18 +10402,28 @@ function saveProject() {
     filterRules: filterRules || null,
     qualityAssessments: qualityAssessments,
     importJobs: importJobs,
-    projectManifest: projectManifest,
+    projectManifest: manifest,
     auditEvents: auditEvents,
     screeningDecisions: screeningDecisions,
     aiSuggestionEvents: aiSuggestionEvents,
     projectHistory: projectHistory,
     dualReviewResults: dualReviewResults,
+    appliedReviewerBundleIds,
+    legacyReviewArchive: typeof legacyReviewArchive !== 'undefined' ? legacyReviewArchive : null,
     dualReviewConflictState: dualReviewConflictState
   };
-  const project = PROJECT_PACKAGE_ENGINE && typeof PROJECT_PACKAGE_ENGINE.buildProjectPackage === 'function'
+  return PROJECT_PACKAGE_ENGINE && typeof PROJECT_PACKAGE_ENGINE.buildProjectPackage === 'function'
     ? PROJECT_PACKAGE_ENGINE.buildProjectPackage(state, { timestamp: state.timestamp })
     : state;
+}
 
+function saveProject() {
+  if (!uploadedData || uploadedData.length === 0) {
+    showToast('没有可保存的数据', 'warning');
+    return;
+  }
+
+  const project = buildProjectBackupForExport();
   const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -10965,7 +10440,7 @@ function saveProject() {
     reportProjectStorageFailure(error, 'last_save_time');
   }
   
-  showToast('✅ 项目已保存', 'success');
+  showToast('已发起备份下载，请核对文件。 / Backup requested; verify the file.', 'success');
 }
 
 function loadProject() {
@@ -11033,6 +10508,8 @@ function autoSaveToggle() {
           screeningDecisions: screeningDecisions,
           aiSuggestionEvents: aiSuggestionEvents,
           projectHistory: projectHistory,
+          appliedReviewerBundleIds,
+          legacyReviewArchive,
           dualReviewResults: dualReviewResults,
           dualReviewConflictState: dualReviewConflictState
         };
@@ -11097,12 +10574,12 @@ function batchExclude() {
     return;
   }
 
-  let count = 0;
+  const changed = [];
   selectedRecords.forEach(idx => {
     const select = document.getElementById(`exclude-${idx}`);
     if (select && !select.value) {
       select.value = currentDefaultExclusion;
-      count++;
+      changed.push(idx);
     }
   });
 
@@ -11110,8 +10587,8 @@ function batchExclude() {
   const checkboxes = document.querySelectorAll('.review-checkbox');
   checkboxes.forEach(cb => cb.checked = false);
 
-  showToast(`✅ 已批量设置 ${count} 条排除理由为"${currentDefaultExclusion}"`, 'success');
-  updateFulltextStats();
+  submitFulltextDecisions(changed);
+  showToast(`✅ 已批量设置 ${changed.length} 条排除理由为"${currentDefaultExclusion}"`, 'success');
 }
 
 function setDefaultExclusion(reason) {
@@ -11134,6 +10611,8 @@ function setDefaultExclusion(reason) {
 
 // v1.1: Dual-reviewer mode functions
 function setReviewMode(mode, options = {}) {
+  if (screeningResults?.reviewerSeedSlot && options.refresh !== false && mode !== 'dual') return;
+  const changed = (mode === 'dual') !== isDualReviewMode;
   isDualReviewMode = (mode === 'dual');
   if (!runtimeSession) {
     runtimeMode = isDualReviewMode ? RUNTIME_MODE.DUAL_MAIN : RUNTIME_MODE.SINGLE;
@@ -11173,113 +10652,67 @@ function setReviewMode(mode, options = {}) {
   
   // Refresh review UI if already displayed
   if (screeningResults && options.refresh !== false) {
+    if (changed) {
+      screeningResults.reviewFinalization = null;
+      appendAuditEventsSafe({
+        eventType: 'review_mode_changed', stage: 'full_text', after: { reviewMode: mode }, source: 'human',
+      }, { persist: false });
+    }
     displayFulltextReviewUI();
+    if (changed) persistCurrentProjectState();
   }
 }
 
 function switchReviewer(reviewer) {
+  const assigned = screeningResults?.reviewerSeedSlot;
+  if (!['A', 'B'].includes(reviewer) || !isDualReviewMode || (assigned && assigned !== reviewer)
+    || (currentUserSession?.role && getReviewerSlotFromRole(currentUserSession.role) !== reviewer)) return;
   currentReviewer = reviewer;
-  
-  // Update reviewer names from input
-  const aName = document.getElementById('reviewer-a-name').value || '审查员A';
-  const bName = document.getElementById('reviewer-b-name').value || '审查员B';
-  reviewerNames.A = aName;
-  reviewerNames.B = bName;
-  
-  // Update button styles
-  const aBtn = document.getElementById('reviewer-a-btn');
-  const bBtn = document.getElementById('reviewer-b-btn');
-  
-  if (reviewer === 'A') {
-    aBtn.classList.remove('btn-secondary');
-    aBtn.classList.add('btn-primary');
-    aBtn.innerHTML = '🔵 ' + aName;
-    
-    bBtn.classList.remove('btn-primary');
-    bBtn.classList.add('btn-secondary');
-    bBtn.innerHTML = '⚪ ' + bName;
-  } else {
-    bBtn.classList.remove('btn-secondary');
-    bBtn.classList.add('btn-primary');
-    bBtn.innerHTML = '🔵 ' + bName;
-    
-    aBtn.classList.remove('btn-primary');
-    aBtn.classList.add('btn-secondary');
-    aBtn.innerHTML = '⚪ ' + aName;
+  for (const slot of ['A', 'B']) {
+    const value = document.getElementById(`reviewer-${slot.toLowerCase()}-name`)?.value?.trim();
+    if (value) reviewerNames[slot] = value;
   }
-  
-  // Load reviewer's previous decisions
   loadReviewerDecisions();
-  
-  // Update title to show current reviewer
-  const currentReviewerName = reviewerNames[reviewer];
-  showToast(`已切换到${currentReviewerName}的审查界面`, 'info');
+  updateFulltextStats();
 }
 
 function loadReviewerDecisions() {
-  if (!screeningResults || !isDualReviewMode) return;
-  syncDualReviewResultsFromDecisions();
-  
-  const fulltext = screeningResults.included;
-  fulltext.forEach((record, idx) => {
-    const select = document.getElementById(`exclude-${idx}`);
-    if (select && dualReviewResults[currentReviewer][idx]) {
-      select.value = dualReviewResults[currentReviewer][idx].decision || '';
-    }
-  });
-}
-
-function updateDualReviewStats() {
-  if (!isDualReviewMode) return;
-  syncDualReviewResultsFromDecisions();
-  
-  const fulltext = screeningResults.included;
-  const reviewerADecisions = [];
-  const reviewerBDecisions = [];
-  
-  // Collect decisions from both reviewers
-  fulltext.forEach((record, idx) => {
-    const aDecision = dualReviewResults.A[idx] ? (dualReviewResults.A[idx].decision || '') : null;
-    const bDecision = dualReviewResults.B[idx] ? (dualReviewResults.B[idx].decision || '') : null;
-    reviewerADecisions.push(aDecision);
-    reviewerBDecisions.push(bDecision);
-  });
-  
-  // Check if both reviewers have made decisions for all records
-  const aCompleted = reviewerADecisions.every(d => d !== null);
-  const bCompleted = reviewerBDecisions.every(d => d !== null);
-  
-  if (aCompleted && bCompleted) {
-    // Calculate reliability statistics
-    const stats = calculateReliabilityStats(reviewerADecisions, reviewerBDecisions);
-    displayKappaResults(stats);
-    document.getElementById('kappa-analysis').classList.remove('hidden');
+  if (!screeningResults) return;
+  const seed = screeningResults.reviewerSeedSlot;
+  if (seed) currentReviewer = seed;
+  const buttons = { A: document.getElementById('reviewer-a-btn'), B: document.getElementById('reviewer-b-btn') };
+  for (const slot of ['A', 'B']) {
+    const button = buttons[slot];
+    if (!button) continue;
+    button.disabled = Boolean(seed && seed !== slot);
+    button.classList.toggle('btn-primary', currentReviewer === slot);
+    button.classList.toggle('btn-secondary', currentReviewer !== slot);
+    button.setAttribute('aria-pressed', String(currentReviewer === slot));
+    button.textContent = (currentReviewer === slot ? '● ' : '○ ') + getReviewerLabelForSlot(slot);
   }
-}
-
-function displayKappaResults(stats) {
-  const resultsDiv = document.getElementById('kappa-results');
-  const disagreementCount = document.getElementById('disagreement-count');
-  
-  resultsDiv.innerHTML = `
-    <div class="stat-card">
-      <div class="stat-label">二分类Kappa值</div>
-      <div class="stat-value">${stats.binary.kappa}</div>
-      <div class="stat-sublabel">${stats.binary.interpretation}</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">多分类Kappa值</div>
-      <div class="stat-value">${stats.multiClass.kappa}</div>
-      <div class="stat-sublabel">${stats.multiClass.interpretation}</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">总体一致性</div>
-      <div class="stat-value">${Math.round((stats.agreements / stats.totalRecords) * 100)}%</div>
-      <div class="stat-sublabel">${stats.agreements}/${stats.totalRecords}篇</div>
-    </div>
-  `;
-  
-  disagreementCount.textContent = stats.disagreements;
+  const single = document.getElementById('single-mode-btn');
+  if (single) single.disabled = Boolean(seed);
+  document.querySelectorAll('#step4 button[onclick^="exportCollaborationSeedPackage"], #step4 button[onclick="importReviewerDecisionBundle()"], #step4 button[onclick="finalizeFulltextReview()"], #step4 button[onclick="goToStep3()"]')
+    .forEach(button => { button.disabled = Boolean(seed); });
+  getCurrentFulltextReviewStates().forEach((row, index) => {
+    const select = document.getElementById(`exclude-${index}`);
+    if (!select) return;
+    const vote = isDualReviewMode ? row['reviewer' + currentReviewer] : row.singleDecision;
+    // A legacy draft is never a committed vote. Show it as a prompt, not a selected decision.
+    const draft = !isDualReviewMode && !vote && screeningResults.manualReviewDraft?.[index];
+    if (draft) select.options[0].textContent = (document.documentElement.lang === 'en' ? 'Confirm draft: ' : '请确认旧草稿：') + draft;
+    const value = getFulltextSelectValueFromDecision(vote);
+    select.querySelectorAll('[data-restored]').forEach(option => option.remove());
+    if (value && !Array.from(select.options).some(option => option.value === value)) {
+      const option = new Option(value, value);
+      option.dataset.restored = 'true';
+      select.add(option);
+    }
+    select.value = value;
+  });
+  selectedRecords.clear();
+  currentDefaultExclusion = '';
+  document.querySelectorAll('.review-checkbox').forEach(box => { box.checked = false; });
 }
 
 function showDisagreements() {
@@ -11288,16 +10721,17 @@ function showDisagreements() {
     return;
   }
 
-  if (!isDualReviewMode || !screeningResults) return;
+  if (!isDualReviewMode || !screeningResults || screeningResults.reviewerSeedSlot) return;
 
   syncDualReviewResultsFromDecisions();
   const state = refreshDualReviewConflictState({ auditNewConflicts: true });
-  const indexMap = getAuditRecordIndexMap(screeningResults.included || []);
+  const records = getFulltextReviewRecordsForConflictState();
+  const indexMap = getAuditRecordIndexMap(records);
   const disagreements = state.screeningConflicts
-    .filter((conflict) => conflict.status !== 'resolved')
+    .filter((conflict) => !conflict.pendingReview && conflict.status !== 'resolved')
     .map((conflict) => ({
       index: indexMap.get(conflict.recordId),
-      record: conflict.record || (screeningResults.included || [])[indexMap.get(conflict.recordId)] || {},
+      record: conflict.record || records[indexMap.get(conflict.recordId)] || {},
       reviewerA: getFulltextSelectValueFromDecision(conflict.reviewerA),
       reviewerB: getFulltextSelectValueFromDecision(conflict.reviewerB),
       reviewerADecision: conflict.reviewerA,
@@ -11310,71 +10744,50 @@ function showDisagreements() {
 }
 
 function displayDisagreementResolution(disagreements) {
-  if (runtimeMode !== RUNTIME_MODE.DUAL_MAIN) {
-    showToast('仅主审查员可处理分歧协商', 'warning');
+  if (runtimeMode !== RUNTIME_MODE.DUAL_MAIN || screeningResults?.reviewerSeedSlot) return;
+  const en = document.documentElement.lang === 'en';
+  if (!disagreements.length) {
+    showToast(en ? 'No disagreements awaiting adjudication.' : '当前没有待裁决的分歧。', 'info');
     return;
   }
-
-  if (disagreements.length === 0) {
-    showToast('🎉 恭喜！所有文献审查结果一致，无需协商！', 'success');
-    return;
-  }
-  
-  // Create disagreement resolution modal
+  const label = vote => {
+    if (vote === '__include__') return en ? 'Include' : '纳入';
+    if (vote === '__uncertain__') return en ? 'Uncertain' : '暂不确定';
+    if (vote === '__not_retrieved__') return en ? 'Not retrieved' : '未获取全文';
+    return (en ? 'Exclude: ' : '排除：') + escapeHTML(vote);
+  };
+  const reasons = [...new Set([...sanitizeExclusionTemplate(exclusionReasons), '其他'])];
   const modalHTML = `
-    <div id="disagreement-modal" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 1000; display: flex; align-items: center; justify-content: center;">
-      <div style="background: white; border-radius: 12px; padding: var(--space-24); max-width: 95%; max-height: 90%; overflow-y: auto; width: 900px; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);">
-        <h3 style="margin-bottom: var(--space-16); color: var(--color-primary);">🤝 分歧协商解决 (${disagreements.length}篇需要讨论)</h3>
+    <div id="disagreement-modal" role="dialog" aria-modal="true" aria-labelledby="resolve-heading"
+      style="position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:1000;display:flex;align-items:center;justify-content:center">
+      <div style="background:var(--color-surface);border-radius:12px;padding:var(--space-24);max-width:95%;max-height:90%;overflow-y:auto;width:900px">
+        <h3 id="resolve-heading">${en ? 'Resolve disagreements' : '裁决分歧'} (${disagreements.length})</h3>
         <div id="disagreement-list">
-          ${disagreements.map((item, idx) => `
-            <div class="info-box" style="margin-bottom: var(--space-16); border-left: 4px solid var(--color-warning);">
-              <h4 style="margin-bottom: var(--space-8); color: var(--color-text-primary);">文献 ${item.index + 1}: ${getValue(item.record, 'title').substring(0, 100)}...</h4>
-              <div class="grid grid-2" style="margin-bottom: var(--space-12);">
-                <div style="padding: var(--space-8); background: #f8f9fa; border-radius: 6px;">
-                  <strong>${reviewerNames.A}的决定:</strong><br>
-                  <span style="color: ${item.reviewerA === '' ? 'var(--color-success)' : 'var(--color-danger)'}; font-weight: bold;">
-                    ${item.reviewerA === '' ? '✅ 纳入' : '❌ ' + item.reviewerA}
-                  </span>
-                </div>
-                <div style="padding: var(--space-8); background: #f8f9fa; border-radius: 6px;">
-                  <strong>${reviewerNames.B}的决定:</strong><br>
-                  <span style="color: ${item.reviewerB === '' ? 'var(--color-success)' : 'var(--color-danger)'}; font-weight: bold;">
-                    ${item.reviewerB === '' ? '✅ 纳入' : '❌ ' + item.reviewerB}
-                  </span>
-                </div>
-              </div>
-              <label class="form-label" style="font-weight: bold;">协商后的最终决定:</label>
-              <select id="final-decision-${item.index}" class="form-input" style="margin-bottom: var(--space-8);">
-                <option value="">纳入</option>
-                <option value="__uncertain__">暂不确定</option>
-                <option value="人群不符">人群不符</option>
-                <option value="干预不符">干预不符</option>
-                <option value="对照不符">对照不符</option>
-                <option value="缺乏结局">缺乏结局</option>
-                <option value="数据不完整">数据不完整</option>
-                <option value="研究设计不合适">研究设计不合适</option>
-                <option value="其他">其他</option>
+          ${disagreements.map(item => `
+            <div class="info-box" style="margin-bottom:var(--space-16)">
+              <h4>${item.index + 1}. ${escapeHTML(getValue(item.record, 'title').slice(0, 150))}</h4>
+              <p>A · ${escapeHTML(reviewerNames.A)}: ${label(item.reviewerA)}</p>
+              <p>B · ${escapeHTML(reviewerNames.B)}: ${label(item.reviewerB)}</p>
+              <label class="form-label" for="final-decision-${item.index}">${en ? 'Final decision' : '最终决定'}</label>
+              <select id="final-decision-${item.index}" class="form-input">
+                <option value="">${en ? 'Defer' : '暂不裁决'}</option>
+                <option value="__include__">${en ? 'Include' : '纳入'}</option>
+                <option value="__not_retrieved__">${en ? 'Full text not retrieved' : '未获取全文'}</option>
+                <optgroup label="${en ? 'Exclude: reason' : '排除：选择理由'}">
+                  ${reasons.map(reason => `<option value="${escapeHTML(reason)}">${escapeHTML(reason)}</option>`).join('')}
+                </optgroup>
               </select>
-              <label class="form-label">讨论记录（建议记录分歧原因和协商过程）:</label>
-              <textarea id="discussion-${item.index}" class="form-input" placeholder="例如：审查员A认为人群不符合纳入标准，审查员B认为符合。经讨论后认为..." rows="3" style="resize: vertical;"></textarea>
-            </div>
-          `).join('')}
+              <label class="form-label" for="discussion-${item.index}">${en ? 'Discussion notes' : '讨论记录'}</label>
+              <textarea id="discussion-${item.index}" class="form-input" rows="3"></textarea>
+            </div>`).join('')}
         </div>
-        <div class="alert alert-info" style="margin: var(--space-16) 0;">
-          <strong>提示:</strong> 请仔细讨论每个分歧，确保最终决定基于充分的证据和一致的标准。讨论记录有助于提高审查的透明度和可重复性。
-        </div>
-        <div style="text-align: right; margin-top: var(--space-16);">
-          <button class="btn btn-secondary" onclick="closeDisagreementModal()" style="margin-right: var(--space-8);">取消</button>
-          <button class="btn btn-primary" onclick="applyFinalDecisions()">✅ 应用最终决定</button>
-        </div>
+        <button class="btn btn-secondary" onclick="closeDisagreementModal()">${en ? 'Cancel' : '取消'}</button>
+        <button class="btn btn-primary" onclick="applyFinalDecisions()">${en ? 'Apply final decisions' : '应用最终决定'}</button>
       </div>
-    </div>
-  `;
-  
+    </div>`;
   document.body.insertAdjacentHTML('beforeend', modalHTML);
-  
-  // Store disagreements in a global variable for applyFinalDecisions
   window.currentDisagreements = disagreements;
+  document.querySelector('#disagreement-modal select')?.focus();
 }
 
 function closeDisagreementModal() {
@@ -11387,96 +10800,43 @@ function closeDisagreementModal() {
 
 function applyFinalDecisions() {
   const disagreements = window.currentDisagreements;
-  if (!disagreements) return;
-  
+  if (!disagreements || !isDualReviewMode || runtimeMode !== RUNTIME_MODE.DUAL_MAIN || screeningResults?.reviewerSeedSlot) return;
+  const en = document.documentElement.lang === 'en';
+  const current = refreshDualReviewConflictState().screeningConflicts;
+  const conflicts = new Map(current.map(row => [row.conflictId, row]));
   let resolvedCount = 0;
   disagreements.forEach(item => {
-    const finalDecision = document.getElementById(`final-decision-${item.index}`).value;
+    const value = document.getElementById(`final-decision-${item.index}`).value;
+    const selection = normalizeFulltextSelection(value);
+    if (!['include', 'exclude', 'not_retrieved'].includes(selection.decision)) return;
+    const conflict = conflicts.get(item.conflict.conflictId);
+    if (!conflict || conflict.pendingReview || conflict.status === 'resolved'
+      || ['reviewerA', 'reviewerB'].some(key => JSON.stringify(conflict[key]) !== JSON.stringify(item.conflict[key]))) return;
     const discussion = document.getElementById(`discussion-${item.index}`).value;
-    const selection = normalizeFulltextSelection(finalDecision);
-    let resolverDecision = null;
-    
-    // Apply final decision to the select element
-    const select = document.getElementById(`exclude-${item.index}`);
-    if (select) {
-      select.value = finalDecision;
-      resolvedCount++;
-    }
-    
-    // Store discussion notes
-    if (!dualReviewResults.final) {
-      dualReviewResults.final = {};
-    }
-    dualReviewResults.final[item.index] = {
-      finalDecision: finalDecision,
-      decision: selection.decision,
-      exclusionReason: selection.exclusionReason,
-      discussion: discussion,
-      reviewerAOriginal: item.reviewerA,
-      reviewerBOriginal: item.reviewerB,
-      resolvedBy: 'consensus',
-      timestamp: new Date().toISOString()
-    };
-
-    if (DUAL_REVIEW_ENGINE && item.conflict) {
-      resolverDecision = DUAL_REVIEW_ENGINE.createResolverScreeningDecision(item.conflict, {
-        projectId: ensureProjectId(),
-        selection: finalDecision,
-        resolverId: currentUserSession?.username || 'resolver_1',
-        notes: discussion,
-      });
-      upsertScreeningDecisionSafe(resolverDecision, { persist: false });
-      appendAuditEventsSafe(
-        {
-          ...DUAL_REVIEW_ENGINE.createResolverAuditEvent(item.conflict, resolverDecision, { discussion }),
-          eventType: 'review_conflict_resolved',
-        },
-        { persist: false }
-      );
-    }
+    const input = DUAL_REVIEW_ENGINE.createResolverScreeningDecision(conflict, {
+      projectId: ensureProjectId(), decision: selection.decision,
+      exclusionReason: normalizeAuditExclusionReason(selection.exclusionReason),
+      resolverId: 'resolver_1', notes: discussion,
+      metadata: { originalReason: selection.exclusionReason, originalSelection: value },
+    });
+    const resolver = upsertScreeningDecisionSafe(input, { persist: false });
+    if (!resolver) return;
+    appendAuditEventsSafe({
+      ...DUAL_REVIEW_ENGINE.createResolverAuditEvent(conflict, resolver, { discussion }),
+      eventType: 'review_conflict_resolved',
+    }, { persist: false });
+    resolvedCount++;
   });
-  
-  refreshDualReviewConflictState();
+  if (!resolvedCount) {
+    showToast(en ? 'Choose a decision or reopen the current conflict list.' : '请明确选择裁决结果，或重新打开最新分歧列表。', 'warning');
+    return;
+  }
+  screeningResults.reviewFinalization = null;
+  updateFulltextStats();
   createProjectHistorySnapshot('conflict_resolved', `After resolving ${resolvedCount} screening conflicts`);
   persistCurrentProjectState();
-  updateFulltextStats();
   closeDisagreementModal();
-  
-  showToast(`✅ 已成功解决 ${resolvedCount} 个分歧！最终决定已应用。`, 'success');
-  
-  // Update kappa analysis after resolution
-  setTimeout(() => {
-    const stats = calculatePostResolutionStats();
-    if (stats) {
-      showToast(`📊 解决分歧后，总体一致性提升至 ${Math.round(stats.finalAgreementRate * 100)}%`, 'info');
-    }
-  }, 1000);
-}
-
-function calculatePostResolutionStats() {
-  if (!isDualReviewMode || !screeningResults) return null;
-  
-  const fulltext = screeningResults.included;
-  let totalAgreements = 0;
-  let totalRecords = fulltext.length;
-  
-  fulltext.forEach((record, idx) => {
-    const aDecision = dualReviewResults.A[idx] ? (dualReviewResults.A[idx].normalizedDecision || normalizeFulltextSelection(dualReviewResults.A[idx].decision || '').decision) : '';
-    const bDecision = dualReviewResults.B[idx] ? (dualReviewResults.B[idx].normalizedDecision || normalizeFulltextSelection(dualReviewResults.B[idx].decision || '').decision) : '';
-    const finalDecision = dualReviewResults.final && dualReviewResults.final[idx] ? 
-      dualReviewResults.final[idx].finalDecision : null;
-    
-    // If there was a final decision (disagreement resolved), count as agreement
-    // If no final decision needed (original agreement), count as agreement
-    if (finalDecision !== null || aDecision === bDecision) {
-      totalAgreements++;
-    }
-  });
-  
-  return {
-    finalAgreementRate: totalAgreements / totalRecords,
-    resolvedDisagreements: Object.keys(dualReviewResults.final || {}).length
-  };
+  showToast(en ? `Resolved: ${resolvedCount}. Independent votes unchanged.` : `已裁决 ${resolvedCount} 条，独立判断保持不变。`, 'success');
 }
 
 // Load project data from shared storage
@@ -11682,6 +11042,7 @@ function saveProjectData() {
   projectData.screeningDecisions = screeningDecisions;
   projectData.aiSuggestionEvents = aiSuggestionEvents;
   projectData.projectHistory = projectHistory;
+  projectData.legacyReviewArchive = legacyReviewArchive;
   projectData.dualReviewResults = dualReviewResults;
   projectData.dualReviewConflictState = dualReviewConflictState;
   projectData.lastSync = new Date().toISOString();
@@ -11862,7 +11223,7 @@ function saveProjectFile() {
 // Final override: clean modal copy and inline translation UX.
 function openAbstractModal(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const uiText = {
@@ -11930,22 +11291,29 @@ function openAbstractModal(idx) {
 
 async function translateRecordToChinese(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const titleText = String(getValue(record, 'title') || '').trim();
   const abstractText = String(getValue(record, 'abstract') || '').trim();
-  const parts = [];
-
-  if (titleText) parts.push(`Title:\n${titleText}`);
-  if (abstractText) parts.push(`Abstract:\n${abstractText}`);
-
-  if (parts.length === 0) {
-    showToast('\u5F53\u524D\u8BB0\u5F55\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u6807\u9898\u6216\u6458\u8981', 'warning');
+  // Ask for this request only, before changing the panel or sending anything.
+  // Do not include source metadata, authors, private notes or the untrimmed source copy.
+  const titlePart = titleText ? `Title:\n${titleText}` : '';
+  const separator = titlePart ? '\n\n' : '';
+  const abstractLabel = separator + 'Abstract:\n';
+  const includeAbstract = abstractText && titlePart.length + abstractLabel.length < 4500;
+  const payload = (titlePart + (includeAbstract ? abstractLabel + abstractText : ''))
+    .slice(0, 4500).replace(/[\uD800-\uDBFF]$/, '');
+  if (!payload) {
+    showToast('当前记录没有可翻译的标题或摘要 / No title or abstract to translate.', 'warning');
     return;
   }
+  const zh = titlePart ? (includeAbstract ? '标题和摘要' : '标题') : '摘要';
+  const en = titlePart ? (includeAbstract ? 'title and abstract' : 'title') : 'abstract';
+  const notice = `是否将本条文献的${zh}（最多 4500 字符）发送给 Google 翻译（translate.googleapis.com）？内容会离开本机，请勿发送敏感信息。取消则不发送。\n\n` +
+    `Send this record’s ${en} (up to 4,500 characters) to Google Translate (translate.googleapis.com)? The text will leave this device. Do not send sensitive information. Cancel to send nothing.`;
+  if (typeof window.confirm !== 'function' || !window.confirm(notice)) return;
 
-  const payload = parts.join('\n\n').slice(0, 4500);
   const panel = document.getElementById('record-translation-panel');
   const content = document.getElementById('record-translation-content');
   const button = document.getElementById(`translate-record-btn-${idx}`);
@@ -11961,7 +11329,9 @@ async function translateRecordToChinese(idx) {
   }
 
   try {
-    const response = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + encodeURIComponent(payload));
+    const response = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + encodeURIComponent(payload), {
+      credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error'
+    });
     if (!response.ok) throw new Error('translation_http_' + response.status);
 
     const data = await response.json();
@@ -11971,33 +11341,15 @@ async function translateRecordToChinese(idx) {
     if (content) content.textContent = translatedText;
     showToast('\u5DF2\u751F\u6210\u9875\u5185\u4E2D\u6587\u7FFB\u8BD1', 'success');
   } catch (error) {
-    if (content) {
-      content.textContent = '\u9875\u5185\u7FFB\u8BD1\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5DF2\u4E3A\u4F60\u6253\u5F00\u65B0\u6807\u7B7E\u7FFB\u8BD1\u3002';
-    }
-    openRecordTranslationInNewTab(payload);
-    showToast('\u9875\u5185\u7FFB\u8BD1\u5931\u8D25\uFF0C\u5DF2\u81EA\u52A8\u5207\u6362\u4E3A\u65B0\u6807\u7B7E\u7FFB\u8BD1', 'warning');
+    const message = '翻译失败，未自动转发至其他页面。 / Translation failed. No new tab was opened.';
+    if (content) content.textContent = message;
+    showToast(message, 'warning');
   } finally {
     if (button) {
       button.disabled = false;
       button.textContent = originalLabel || '\u9875\u5185\u7FFB\u8BD1\u672C\u6761\u6587\u732E';
     }
   }
-}
-
-// Final override: robust abstract cleanup for CNKI exports and source-truncation hint.
-function sanitizeAbstractText(value) {
-  let text = String(value || '').replace(/\u00a0/g, ' ').trim();
-  if (!text) return '';
-
-  text = String(text)
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s*(?:\u66F4\u591A\s*\u8FD8\u539F\s*)?AbstractFilter\([^)]*\)\s*;?\s*$/i, '')
-    .replace(/\s*\u66F4\u591A\s*\u8FD8\u539F\s*$/i, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return text;
 }
 
 function isLikelySourceTruncatedAbstract(value) {
@@ -12008,7 +11360,7 @@ function isLikelySourceTruncatedAbstract(value) {
 
 function openAbstractModal(idx) {
   if (!screeningResults) return;
-  const record = screeningResults.included?.[idx];
+  const record = getFulltextReviewRecordsForConflictState()[idx];
   if (!record) return;
 
   const uiText = {
@@ -12038,6 +11390,7 @@ function openAbstractModal(idx) {
   const abstractRaw = getValue(record, 'abstract');
   const abstractText = escapeHTML(abstractRaw);
   const fulltextInfo = getFulltextLinkInfo(record);
+  const fulltextHost = fulltextInfo.host;
   const truncatedHint = isLikelySourceTruncatedAbstract(abstractRaw)
     ? `<div style="margin-top: var(--space-8); color: #b45309; font-size: var(--font-size-sm);">${uiText.sourceNotice}</div>`
     : '';
@@ -12063,6 +11416,8 @@ function openAbstractModal(idx) {
           <div style="max-height: min(38vh, 420px); overflow-y: auto; padding: var(--space-12); border: 1px solid var(--color-border); border-radius: var(--radius-base); background: var(--color-background); white-space: pre-wrap; line-height: 1.7;">
             ${abstractText || uiText.noAbstract}
           </div>
+          ${record._abstract_original != null && record._abstract_original !== abstractRaw
+            ? `<details><summary>查看导入原文 / Imported text</summary><div style="white-space:pre-wrap">${escapeHTML(record._abstract_original)}</div></details>` : ''}
           ${truncatedHint}
         </div>
         <div id="record-translation-panel" style="display: none; margin-top: var(--space-16);">
@@ -12072,7 +11427,7 @@ function openAbstractModal(idx) {
       </div>
       <div style="position: sticky; bottom: 0; z-index: 2; background: var(--color-surface); margin-top: var(--space-16); padding-top: var(--space-12); border-top: 1px solid var(--color-border); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-8);">
         <button class="btn btn-secondary" id="translate-record-btn-${idx}" type="button" onclick="translateRecordToChinese(${idx})">${uiText.translateButton}</button>
-        <button class="btn btn-primary" type="button" onclick="viewFulltext(${idx})" ${fulltextInfo.url ? '' : 'disabled'}>${fulltextInfo.source === 'pdf' ? uiText.viewFulltextPdf : uiText.viewFulltextNewTab}</button>
+        <button class="btn btn-primary" type="button" onclick="viewFulltext(${idx})" ${fulltextHost ? '' : 'disabled'}>${fulltextInfo.source === 'pdf' ? uiText.viewFulltextPdf : uiText.viewFulltextNewTab}${fulltextHost ? ' · ' + escapeHTML(fulltextHost) : ''}</button>
       </div>
     </div>
   `;
@@ -12101,7 +11456,7 @@ displayFulltextReviewUI = function () {
         node.remove();
       }
     });
-    const record = screeningResults.included[idx];
+    const record = getFulltextReviewRecordsForConflictState()[idx];
     const abstractText = getValue(record, 'abstract');
     if (!isLikelySourceTruncatedAbstract(abstractText)) return;
 

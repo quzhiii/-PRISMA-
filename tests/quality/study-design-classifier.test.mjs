@@ -86,3 +86,39 @@ test('V2.4-alpha quality template schema covers priority study families', () => 
     assert.deepEqual(template.export_format, QualityEngine.QUALITY_EXPORT_COLUMNS);
   });
 });
+
+test('M1 E2: negatives, sampling, blinding and protocols do not imply random assignment', () => {
+  const cases = [
+    ['A non-randomized intervention study', 'non_randomized_intervention'],
+    ['A nonrandomised controlled trial', 'non_randomized_intervention'],
+    ['non‑randomised intervention', 'non_randomized_intervention'],
+    ['Participants were not randomized to arms.', 'non_randomized_intervention'],
+    ['非随机对照试验', 'non_randomized_intervention'],
+    ['未随机分配的干预研究', 'non_randomized_intervention'],
+    ['受试者未进行随机分组', 'non_randomized_intervention'],
+    ['准实验：政策影响', 'quasi_experimental'],
+    ['Quasi-randomized controlled trial', 'quasi_experimental'],
+    ['Difference-in-differences analysis', 'quasi_experimental'],
+    ['Observational study', 'observational'],
+    ['随机抽样的横断面调查', 'cross_sectional'],
+    ['A randomized sample of adults', 'other'],
+    ['Non-randomised sampling', 'other'],
+    ['非随机抽样', 'other'],
+    ['Random sampling for a double blind assessment', 'other'],
+    ['随机抽取对照组样本', 'other'],
+    ['双盲检测', 'other'],
+    ['Protocol for a randomized controlled trial', 'protocol'],
+    ['随机对照试验研究方案', 'protocol'],
+    ['A systematic review of non-randomized trials', 'systematic_review'],
+    ['A randomized controlled trial', 'rct'],
+    ['Cluster-randomised trial', 'rct'],
+    ['Adults were randomly assigned to two groups', 'rct'],
+    ['随机对照试验', 'rct'],
+    ['We did not measure AUC', 'other'],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(QualityEngine.detectStudyDesignFamily(text), expected, text);
+  }
+  assert.equal(QualityEngine.detectStudyDesignFamily({ title: 'Randomized controlled trial', PT: 'protocol' }), 'protocol');
+  assert.equal(QualityEngine.detectStudyDesignFamily({ title: 'Retrospective cohort study', AB: 'Prior randomized trials suggest short-term benefit.' }), 'cohort');
+});
